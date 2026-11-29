@@ -85,3 +85,18 @@ For a prebuilt Windows update, extract the Windows ZIP and double-click
 and waits for JobPilot's worker before replacing the application.
 
 Pause searches, stop the worker, and wait for ResumeForge preparation to finish before maintenance. Back up the data directory while services are stopped, including the SQLite database and its associated files. Rebuild and rerun the installer using the same installation and data paths. A normal upgrade stages and validates a clean service runtime before replacing the old one, replaces only application-owned code/binary folders, and preserves `DataRoot`. `-SkipDependencies` explicitly reuses an existing compatible runtime during a repair. Do not overwrite or delete data to repair application code.
+
+## Updating from the installed desktop
+
+Open **Preferences → JobPilot updates → Check for updates**. When a newer tested release is
+available, choose **Download and install update**. JobPilot downloads the official Windows
+package from this repository's GitHub Releases, verifies its published SHA-256 checksum,
+and launches the existing data-preserving Windows installer. Save and close any open
+ResumeForge editor before installing. The installer waits for active work to stop
+gracefully and retains the same data directory and search preferences.
+
+This is an explicit action only: JobPilot does not download or install updates
+automatically. The Windows updater requires an installed application and 64-bit
+Python 3.13, as the documented installer does. A standalone source checkout
+cannot update itself. The latest builds are published only after both Windows CI
+and native Intel Mac smoke tests pass for the exact same commit.
