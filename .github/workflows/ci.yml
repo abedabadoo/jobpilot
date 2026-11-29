@@ -49,6 +49,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Stamp packaged build identity
+        shell: pwsh
+        run: |
+          Set-Content -LiteralPath jobpilot/_release.py -Value "BUILD_SHA = '$env:GITHUB_SHA'" -Encoding utf8
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: '3.13'
@@ -72,6 +76,7 @@ jobs:
         run: |
           git archive --format=zip --output=JobPilot-Windows-source.zip HEAD
           Expand-Archive -Path JobPilot-Windows-source.zip -DestinationPath windows-update
+          Copy-Item -LiteralPath jobpilot/_release.py -Destination windows-update/jobpilot/_release.py -Force
           $payload = New-Item -ItemType Directory -Path windows-update/build/desktop-dist -Force
           Copy-Item -LiteralPath build/desktop-dist/JobPilot -Destination $payload.FullName -Recurse
           Copy-Item scripts/Install-JobPilot-Windows.cmd windows-update
