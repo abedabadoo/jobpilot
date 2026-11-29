@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 import zipfile
 
