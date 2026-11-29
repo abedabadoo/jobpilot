@@ -1,5 +1,6 @@
 import json
 import time
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -112,6 +113,7 @@ def test_verified_gmail_alert_builds_only_a_checked_resume(
                 "company_name": "Signal Orchard Studio",
                 "location": {"name": "Cincinnati, OH"},
                 "content": f"<p>{description}</p>",
+                "first_published": datetime.now(timezone.utc).isoformat(),
             }
         ), url
 
@@ -159,6 +161,9 @@ def test_verified_gmail_alert_builds_only_a_checked_resume(
     (job,) = service.store.jobs()
     assert job["posting_source"] == "greenhouse"
     assert job["description"] == description and job["fit"] == 80
+    assert job["qualification_fit"] == 80
+    assert job["fit_recency_multiplier"] == 100
+    assert job["fit_recency_basis"] == "posted"
     assert not service._automatic_resume_due({**job, "fit": 79})
 
     service.process_document_queue()
