@@ -140,3 +140,32 @@ def test_windows_installer_replaces_managed_code_with_a_small_staged_runtime():
         "playwright",
     ):
         assert package not in runtime.casefold()
+
+
+def test_mac_builder_retries_transient_disk_image_resource_busy(tmp_path, monkeypatch):
+    builder = mac_builder()
+    monkeypatch.setattr(builder.sys, "platform", "darwin")
+    monkeypatch.setattr(builder.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(builder.time, "sleep", lambda _: None)
+    attempts = []
+
+    def run(command, **kwargs):
+        if "PyInstaller" in command:
+            dist = Path(command[command.index("--distpath") + 1])
+            (dist / "JobPilot.app/Contents/MacOS").mkdir(parents=True)
+            (dist / "JobPilot.app/Contents/MacOS/JobPilot").write_text("test executable")
+        elif command[0] == "ditto":
+            Path(command[-1]).touch()
+        elif command[0] == "hdiutil":
+            attempts.append(command)
+            return subprocess.CompletedProcess(
+                command,
+                1 if len(attempts) == 1 else 0,
+                stdout="",
+                stderr="hdiutil: create failed - Resource busy" if len(attempts) == 1 else "",
+            )
+
+    monkeypatch.setattr(builder.subprocess, "run", run)
+    archive = builder.build(tmp_path / "release", dmg=True)
+    assert archive.is_file()
+    assert len(attempts) == 2

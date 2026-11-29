@@ -338,3 +338,67 @@ def test_cover_letter_only_requests_generation_after_click(dashboard):
         editor.get_by_role("button", name="Save edits and update PDF").click()
     expect(editor.get_by_label("Cover letter wording")).to_have_value(revised)
     assert [event["action"] for event in requests] == ["generate", "save"]
+
+
+def test_opportunity_sorting_works_in_native_dashboard_and_narrow_layout(dashboard):
+    page = dashboard["page"]
+    first = copy.deepcopy(dashboard["state"]["jobs"][0])
+    first.update(
+        id=1,
+        title="Zebra Security",
+        company="Company Z",
+        fit=70,
+        posted_at="2026-10-20T12:00:00+00:00",
+    )
+    second = copy.deepcopy(first)
+    second.update(
+        id=2,
+        title="Alpha Security",
+        company="Company A",
+        fit=95,
+        posted_at="2026-10-25T12:00:00+00:00",
+    )
+    third = copy.deepcopy(first)
+    third.update(
+        id=3,
+        title="Middle Security",
+        company="Company M",
+        fit=80,
+        posted_at="2026-10-22T12:00:00+00:00",
+    )
+    dashboard["state"]["jobs"] = [first, second, third]
+    page.reload(wait_until="networkidle")
+    titles = page.locator("#jobsBody .job-title")
+    expect(titles).to_have_count(3)
+    opportunity = page.locator('[data-opportunity-sort="opportunity"]')
+    opportunity.click()
+    assert titles.all_text_contents() == [
+        "Alpha Security",
+        "Middle Security",
+        "Zebra Security",
+    ]
+    opportunity.click()
+    assert titles.all_text_contents() == [
+        "Zebra Security",
+        "Middle Security",
+        "Alpha Security",
+    ]
+    opportunity.click()
+    assert page.locator(".jobs-table th").first.get_attribute("aria-sort") == "none"
+
+    page.locator('[data-opportunity-sort="fit"]').click()
+    assert titles.all_text_contents()[0] == "Alpha Security"
+    page.locator('[data-opportunity-sort="posted"]').click()
+    assert titles.all_text_contents()[0] == "Alpha Security"
+
+    page.set_viewport_size({"width": 900, "height": 1440})
+    mobile = page.locator("#opportunitySortMobile")
+    expect(mobile).to_be_visible()
+    mobile.select_option("posted-asc")
+    assert titles.all_text_contents() == [
+        "Zebra Security",
+        "Middle Security",
+        "Alpha Security",
+    ]
+    mobile.select_option("fit-asc")
+    assert titles.all_text_contents()[0] == "Zebra Security"

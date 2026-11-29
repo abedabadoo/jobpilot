@@ -2,6 +2,20 @@
 
 The combined JobPilot and ResumeForge app uses a native Cocoa dashboard and a loopback-only background service on Intel Macs. Download the `x86_64` archive. The application includes its Python runtime, ResumeForge editor, and service dependencies; a separate installation of either app is unnecessary.
 
+## In-app updates
+
+After installing a version with the updater, open **Preferences → JobPilot updates** and
+choose **Check for updates**. Select **Download and install update** when offered. The
+application downloads the latest verified GitHub release, checks its SHA-256 hashes,
+and runs the existing Mac installation script to replace the same app location.
+Keep the ResumeForge editor closed; the installer waits for in-progress work to
+finish and retains your profile, job database, PDFs, preferences and local model.
+Updates are never automatic. Older versions without this control must first be
+upgraded using the downloaded ZIP and command installer below.
+
+GitHub publishes the Windows and Intel Mac packages together only after both
+CI and native Mac smoke tests succeed for the same main-branch commit.
+
 ## Install a native release
 
 1. Extract `JobPilot-<architecture>.app.zip` in Finder.

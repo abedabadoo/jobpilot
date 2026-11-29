@@ -188,13 +188,41 @@
                   <option value="all">All sources</option>
                 </select>
               </div>
+              <div class="opportunity-sort-mobile">
+                <label for="opportunitySortMobile">Sort opportunities</label>
+                <select aria-label="Sort opportunities" id="opportunitySortMobile">
+                  <option value="default">Recommended order</option>
+                  <option value="opportunity-asc">Opportunity A–Z</option>
+                  <option value="opportunity-desc">Opportunity Z–A</option>
+                  <option value="posted-desc">Posted newest first</option>
+                  <option value="posted-asc">Posted oldest first</option>
+                  <option value="fit-desc">Fit highest first</option>
+                  <option value="fit-asc">Fit lowest first</option>
+                </select>
+              </div>
               <div class="table-wrap">
                 <table class="jobs-table">
                   <thead>
                     <tr>
-                      <th>Opportunity</th>
-                      <th>Posted</th>
-                      <th>Fit</th>
+                      <th aria-sort="none">
+                        <button
+                          class="sort-heading"
+                          data-opportunity-sort="opportunity"
+                          type="button"
+                        >
+                          Opportunity <span aria-hidden="true" class="sort-indicator">↕</span>
+                        </button>
+                      </th>
+                      <th aria-sort="none">
+                        <button class="sort-heading" data-opportunity-sort="posted" type="button">
+                          Posted <span aria-hidden="true" class="sort-indicator">↕</span>
+                        </button>
+                      </th>
+                      <th aria-sort="none">
+                        <button class="sort-heading" data-opportunity-sort="fit" type="button">
+                          Fit <span aria-hidden="true" class="sort-indicator">↕</span>
+                        </button>
+                      </th>
                       <th>Review</th>
                       <th>Applied?</th>
                       <th><span class="sr-only">Remove</span></th>
@@ -498,6 +526,28 @@ Cloud Security Engineer"
             </div>
           </div>
         </form>
+        <section aria-labelledby="jobPilotUpdateHeading" class="panel update-panel">
+          <div class="panel-heading">
+            <div>
+              <h2 id="jobPilotUpdateHeading">JobPilot updates</h2>
+              <p>
+                Check for a verified release and install it without losing your saved jobs or
+                documents.
+              </p>
+            </div>
+          </div>
+          <div class="update-actions">
+            <button class="button secondary" id="checkJobPilotUpdates" type="button">
+              <span data-icon="refresh"></span>Check for updates
+            </button>
+            <button class="button primary" hidden id="installJobPilotUpdate" type="button">
+              <span data-icon="download"></span>Download and install update
+            </button>
+            <p aria-live="polite" class="form-note" id="jobPilotUpdateStatus" role="status">
+              Updates are checked only when you click the button. Existing work is preserved.
+            </p>
+          </div>
+        </section>
         <section
           aria-labelledby="extensionHeading"
           class="panel extension-panel"
