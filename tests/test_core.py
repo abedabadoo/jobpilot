@@ -1,6 +1,9 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from jobpilot.core import (
+    adjusted_fit,
     canonical_url,
     eligibility,
     freshness,
@@ -52,3 +55,34 @@ def test_location_preferences_do_not_apply_worldwide():
     assert eligibility({"location": "Cincinnati, Ohio"}, s)[0] == "eligible"
     assert eligibility({"location": "Paris, France"}, s)[0] == "excluded"
     assert eligibility({"location": "Remote"}, s)[0] == "review"
+
+
+@pytest.mark.parametrize(
+    "age, posted_multiplier, unknown_multiplier",
+    [(0, 100, 95), (1, 98, 93), (3, 95, 90), (7, 90, 85), (8, 80, 80)],
+)
+def test_fit_recency_uses_posting_or_original_discovery(age, posted_multiplier, unknown_multiplier):
+    now = datetime(2026, 10, 12, 16, tzinfo=timezone.utc)
+    date = (now - timedelta(days=age)).isoformat()
+    assert adjusted_fit({"posted_at": date}, 100, now)["fit"] == posted_multiplier
+    unknown = {"id": 1, "created_at": date, "posted_at": None}
+    detail = adjusted_fit(unknown, 100, now)
+    assert detail["fit"] == unknown_multiplier
+    assert detail["fit_recency_basis"] == "first_discovered"
+    assert unknown["posted_at"] is None
+
+
+def test_fit_recency_does_not_boost_qualifications_or_guess_dates():
+    now = datetime(2026, 10, 12, 16, tzinfo=timezone.utc)
+    profile = {"skills": ["AWS", "Python", "ISO 27001"]}
+    conf = {"target_roles": ["Security Engineer"]}
+    job = {"title": "Security Engineer", "description": "AWS Python ISO 27001"}
+    today = {**job, "posted_at": now.isoformat()}
+    old = {**job, "posted_at": (now - timedelta(days=8)).isoformat()}
+    assert score_job(today, profile, conf, now=now) == 75
+    assert score_job(old, profile, conf, now=now) == 60
+    assert adjusted_fit(job, 90, now)["fit"] == 86
+    for invalid in ("nonsense", "2026-10-13T16:00:00Z"):
+        detail = adjusted_fit({"id": 1, "posted_at": invalid}, 90, now)
+        assert detail["fit"] == 72
+        assert detail["fit_recency_basis"] == "unknown"

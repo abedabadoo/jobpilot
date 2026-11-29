@@ -402,3 +402,30 @@ def test_opportunity_sorting_works_in_native_dashboard_and_narrow_layout(dashboa
     ]
     mobile.select_option("fit-asc")
     assert titles.all_text_contents()[0] == "Zebra Security"
+
+
+def test_unknown_posting_dates_sort_last_in_both_directions(dashboard):
+    page = dashboard["page"]
+    first = copy.deepcopy(dashboard["state"]["jobs"][0])
+    first.update(id=1, title="Older", posted_at="2026-10-20T12:00:00+00:00", fit=80)
+    second = dict(first, id=2, title="Newer", posted_at="2026-10-25T12:00:00+00:00")
+    unknown = dict(
+        first,
+        id=3,
+        title="Unknown",
+        posted_at=None,
+        fit=95,
+        qualification_fit=100,
+        fit_recency_multiplier=95,
+        fit_recency_basis="first_discovered",
+    )
+    dashboard["state"]["jobs"] = [first, second, unknown]
+    page.reload(wait_until="networkidle")
+    titles = page.locator("#jobsBody .job-title")
+    expect(titles).to_have_count(3)
+    posted = page.locator('[data-opportunity-sort="posted"]')
+    posted.click()
+    assert titles.all_text_contents() == ["Newer", "Older", "Unknown"]
+    posted.click()
+    assert titles.all_text_contents() == ["Older", "Newer", "Unknown"]
+    assert "date unknown" in page.locator('[data-job-id="3"] .fit-cell').get_attribute("title")

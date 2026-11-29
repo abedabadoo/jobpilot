@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from test_api import api
@@ -271,3 +271,24 @@ def test_search_repairs_an_existing_alert_that_correct_metadata_now_filters(
     assert saved["title"] == "Retail Store Manager"
     assert saved["status"] == "skipped"
     assert len(service.store.jobs()) == 1
+
+
+def test_saved_fit_decays_without_search_and_preserves_first_discovery(monitor_api):
+    service, _, _ = monitor_api
+    now = datetime.now(timezone.utc)
+    first = (now - timedelta(days=5)).isoformat()
+    row = service.store.add_job(
+        posting("undated-decay", posted_at=None, created_at=first, qualification_fit=100, fit=100)
+    )
+    assert row["fit"] == 85
+    assert row["fit_recency_basis"] == "first_discovered"
+    assert row["posted_at"] is None
+    refreshed = service.store.add_job(posting("undated-decay", posted_at=None))
+    assert refreshed["created_at"] == first
+    assert refreshed["fit"] == 85
+    verified = service.store.add_job(posting("undated-decay", posted_at=now.isoformat()))
+    assert verified["fit"] == 100
+    assert verified["fit_recency_basis"] == "posted"
+    assert verified["created_at"] == first
+    service.store.update_job(row["id"], posted_at=(now - timedelta(days=8)).isoformat())
+    assert service.store.get_job(row["id"])["fit"] == 80

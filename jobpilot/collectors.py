@@ -948,7 +948,10 @@ def _greenhouse_catalog_board(board: str, profile: dict, settings: dict) -> tupl
                 item.get("company_name") or row.get("company_name") or board,
                 (item.get("location") or row.get("location") or {}).get("name", ""),
                 item.get("content", ""),
-                item.get("first_published") or row.get("first_published"),
+                item.get("first_published")
+                or row.get("first_published")
+                or item.get("published_at")
+                or row.get("published_at"),
                 requisition_id=str(row["id"]),
             )
             if job["url"] and job["title"]:

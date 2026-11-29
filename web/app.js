@@ -279,13 +279,19 @@
           })
         );
       }
-      const value = key === 'fit' ? fitNumber : (job) => Date.parse(job.posted_at);
+      const value =
+        key === 'fit'
+          ? fitNumber
+          : (job) => {
+              const date = Date.parse(job.posted_at);
+              return date > Date.now() ? NaN : date;
+            };
       const first = value(a);
       const second = value(b);
       // Unknown dates and scores always go last, regardless of direction.
       const missingA = first === null || !Number.isFinite(first);
       const missingB = second === null || !Number.isFinite(second);
-      if (missingA !== missingB) return missingA ? 1 : -1;
+      if (missingA !== missingB) return missingA ? sign : -sign;
       return missingA ? 0 : first - second;
     };
     return [...jobs].sort((a, b) => {
@@ -637,6 +643,16 @@
     fill.style.width = `${score || 0}%`;
     bar.append(fill);
     fitContent.append(bar, el('strong', '', score === null ? '—' : `${Math.round(score)}%`));
+    if (Number.isFinite(job.qualification_fit) && Number.isFinite(job.fit_recency_multiplier)) {
+      const basis =
+        job.fit_recency_basis === 'posted'
+          ? 'verified posting date'
+          : job.fit_recency_basis === 'first_discovered'
+            ? 'date unknown; time since first discovery'
+            : 'date and discovery history unknown';
+      fitContent.title = `Qualification: ${job.qualification_fit}% × ${job.fit_recency_multiplier}% recency (${basis}) = ${score}% Fit`;
+      fitContent.setAttribute('aria-label', fitContent.title);
+    }
     fit.append(fitContent);
     const reviewCell = el('td'),
       review = button('Review', 'secondary compact', 'file', () => showJob(job.id));
