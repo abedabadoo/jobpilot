@@ -37,7 +37,9 @@ class UpdateError(ValueError):
 
 
 def _request(url, limit):
-    request = Request(url, headers={"User-Agent": "JobPilot-updater/1.0", "Accept": "application/vnd.github+json"})
+    request = Request(
+        url, headers={"User-Agent": "JobPilot-updater/1.0", "Accept": "application/vnd.github+json"}
+    )
     with urlopen(request, timeout=25) as reply:
         content = reply.read(limit + 1)
         if len(content) > limit:
@@ -84,7 +86,11 @@ def _installed():
         try:
             payload = json.loads(configuration.read_text(encoding="utf-8-sig"))
             executable = Path(payload["desktop_exe"]).resolve()
-            return executable.is_file() and executable.parent == root.resolve() and executable.name == "JobPilot.exe"
+            return (
+                executable.is_file()
+                and executable.parent == root.resolve()
+                and executable.name == "JobPilot.exe"
+            )
         except (OSError, ValueError, KeyError, TypeError):
             return False
     return False
@@ -178,7 +184,9 @@ def _expected_hashes(manifest):
 
 def install():
     if not _installed():
-        raise UpdateError("Install updates from the packaged JobPilot desktop app, not a source checkout.")
+        raise UpdateError(
+            "Install updates from the packaged JobPilot desktop app, not a source checkout."
+        )
     if not _LOCK.acquire(blocking=False):
         raise UpdateError("An update download is already in progress.")
     try:
@@ -217,15 +225,28 @@ def install():
                     encoding="utf-8",
                 )
                 subprocess.Popen(
-                    ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wrapper)],
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(wrapper),
+                    ],
                     creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
                     cwd=staging,
                     close_fds=True,
                 )
             else:
                 subprocess.Popen(
-                    ["/bin/bash", "-c", 'sleep 3; exec /bin/bash "$1" "$2"',
-                     "jobpilot-update", str(staging / names[1]), str(staging / names[0])],
+                    [
+                        "/bin/bash",
+                        "-c",
+                        'sleep 3; exec /bin/bash "$1" "$2"',
+                        "jobpilot-update",
+                        str(staging / names[1]),
+                        str(staging / names[0]),
+                    ],
                     cwd=staging,
                     stdin=subprocess.DEVNULL,
                     stdout=(staging / "installer.log").open("ab"),
@@ -236,6 +257,9 @@ def install():
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)
             raise
-        return {"started": True, "message": "Verified update downloaded. The installer is starting; JobPilot will restart when it is safe."}
+        return {
+            "started": True,
+            "message": "Verified update downloaded. The installer is starting; JobPilot will restart when it is safe.",
+        }
     finally:
         _LOCK.release()

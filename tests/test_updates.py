@@ -93,17 +93,19 @@ def test_source_checkout_cannot_trigger_installer(monkeypatch):
 
 def test_installer_endpoint_is_explicit_and_requires_session_token(tmp_path, monkeypatch):
     from test_api import api
+
     client = api(tmp_path, monkeypatch)
     from jobpilot import service
 
     monkeypatch.setattr(
-        service.updates, "check",
+        service.updates,
+        "check",
         lambda: {"available": True, "installable": True, "latest_version": "1.5.1"},
     )
     monkeypatch.setattr(service.updates, "install", lambda: {"started": True})
     assert client.get("/api/updates").json()["available"]
     assert client.post("/api/updates/install").status_code == 403
     token = client.get("/api/session").json()["token"]
-    assert client.post(
-        "/api/updates/install", headers={"X-JobPilot-Token": token}, json={}
-    ).json()["started"]
+    assert client.post("/api/updates/install", headers={"X-JobPilot-Token": token}, json={}).json()[
+        "started"
+    ]
