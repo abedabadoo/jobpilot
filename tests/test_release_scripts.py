@@ -141,6 +141,7 @@ def test_windows_installer_replaces_managed_code_with_a_small_staged_runtime():
     ):
         assert package not in runtime.casefold()
 
+
 def test_mac_builder_retries_transient_disk_image_resource_busy(tmp_path, monkeypatch):
     builder = mac_builder()
     monkeypatch.setattr(builder.sys, "platform", "darwin")
