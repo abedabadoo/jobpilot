@@ -1,7 +1,6 @@
 import hashlib
 import io
 import json
-from pathlib import Path
 import zipfile
 
 import pytest
