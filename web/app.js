@@ -127,6 +127,7 @@
     detailSignature = '';
   let problemItems = [],
     problemsAvailable = true;
+  let opportunitySort = { key: '', direction: '' };
   const resolvedProblems = new Set(),
     resolvingProblems = new Set();
 
@@ -254,14 +255,55 @@
       ? null
       : Math.max(0, Math.min(100, value));
   }
-  function sortedJobs(jobs) {
-    return [...jobs].sort(
-      (a, b) =>
-        (Number(a.priority_tier) || 0) - (Number(b.priority_tier) || 0) ||
-        bucket(a) - bucket(b) ||
-        (fitNumber(b) || 0) - (fitNumber(a) || 0) ||
-        (Date.parse(b.posted_at) || 0) - (Date.parse(a.posted_at) || 0),
+  function defaultJobOrder(a, b) {
+    return (
+      (Number(a.priority_tier) || 0) - (Number(b.priority_tier) || 0) ||
+      bucket(a) - bucket(b) ||
+      (fitNumber(b) || 0) - (fitNumber(a) || 0) ||
+      (Date.parse(b.posted_at) || 0) - (Date.parse(a.posted_at) || 0)
     );
+  }
+  function sortedJobs(jobs) {
+    const { key, direction } = opportunitySort;
+    if (!key) return [...jobs].sort(defaultJobOrder);
+    const sign = direction === 'asc' ? 1 : -1;
+    const compare = (a, b) => {
+      if (key === 'opportunity') {
+        const title = String(a.title || '').localeCompare(String(b.title || ''), undefined, {
+          sensitivity: 'base',
+        });
+        return title || String(a.company || '').localeCompare(String(b.company || ''), undefined, {
+          sensitivity: 'base',
+        });
+      }
+      const value = key === 'fit' ? fitNumber : (job) => Date.parse(job.posted_at);
+      const first = value(a);
+      const second = value(b);
+      // Unknown dates and scores always go last, regardless of direction.
+      const missingA = first === null || !Number.isFinite(first);
+      const missingB = second === null || !Number.isFinite(second);
+      if (missingA !== missingB) return missingA ? 1 : -1;
+      return missingA ? 0 : first - second;
+    };
+    return [...jobs].sort((a, b) => {
+      const result = compare(a, b);
+      return result ? result * sign : defaultJobOrder(a, b);
+    });
+  }
+  function setOpportunitySort(key, direction) {
+    opportunitySort = { key, direction };
+    document.querySelectorAll('[data-opportunity-sort]').forEach((button) => {
+      const active = button.dataset.opportunitySort === key;
+      const heading = button.closest('th');
+      heading.setAttribute('aria-sort', active
+        ? direction === 'asc' ? 'ascending' : 'descending'
+        : 'none');
+      button.querySelector('.sort-indicator').textContent = active
+        ? direction === 'asc' ? '↑' : '↓'
+        : '↕';
+    });
+    $('opportunitySortMobile').value = key ? `${key}-${direction}` : 'default';
+    renderJobs();
   }
   function badge(job) {
     return el('span', `status-badge ${statusGroup(job)}`, statusLabel(job));
@@ -1844,6 +1886,22 @@
   ['jobQuery', 'sourceFilter'].forEach((id) =>
     $(id).addEventListener(id === 'jobQuery' ? 'input' : 'change', renderJobs),
   );
+  document.querySelectorAll('[data-opportunity-sort]').forEach((node) => {
+    node.addEventListener('click', () => {
+      const key = node.dataset.opportunitySort;
+      const preferred = key === 'opportunity' ? 'asc' : 'desc';
+      const direction = opportunitySort.key !== key
+        ? preferred
+        : opportunitySort.direction === preferred ? (preferred === 'asc' ? 'desc' : 'asc') : '';
+      setOpportunitySort(direction ? key : '', direction);
+    });
+  });
+  $('opportunitySortMobile').addEventListener('change', (event) => {
+    const [key, direction] = event.target.value === 'default'
+      ? ['', '']
+      : event.target.value.split('-');
+    setOpportunitySort(key, direction);
+  });
   $('appliedQuery').addEventListener('input', renderApplied);
   $('clearJobFilters').addEventListener('click', () => {
     $('jobQuery').value = '';
