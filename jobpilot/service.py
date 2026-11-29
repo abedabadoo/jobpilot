@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import __version__, resumeforge_bridge
+from . import __version__, resumeforge_bridge, updates
 from .assets import asset_directory
 from .autofill import ExtensionAPI
 from .core import canonical_url, eligibility, facts_map, role_assessment, score_job
@@ -1096,6 +1096,22 @@ async def local_security(request: Request, call_next):
 @app.get("/api/health")
 def health():
     return {"ok": True, "version": __version__, "pid": os.getpid(), "data_dir": str(DATA)}
+
+
+@app.get("/api/updates")
+def update_status():
+    try:
+        return updates.check()
+    except (updates.UpdateError, OSError) as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@app.post("/api/updates/install")
+def install_desktop_update():
+    try:
+        return updates.install()
+    except (updates.UpdateError, OSError, KeyError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/api/session")
