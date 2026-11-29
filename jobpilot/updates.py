@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -20,6 +21,8 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 from urllib.request import Request, urlopen
+
+import certifi
 
 from . import __version__
 from ._release import BUILD_SHA
@@ -40,7 +43,9 @@ def _request(url, limit):
     request = Request(
         url, headers={"User-Agent": "JobPilot-updater/1.0", "Accept": "application/vnd.github+json"}
     )
-    with urlopen(request, timeout=25) as reply:
+    with urlopen(
+        request, timeout=25, context=ssl.create_default_context(cafile=certifi.where())
+    ) as reply:
         content = reply.read(limit + 1)
         if len(content) > limit:
             raise UpdateError("The GitHub response exceeds the safe size limit.")
@@ -129,7 +134,12 @@ def _download_asset(uri, destination, expected):
     hash_ = hashlib.sha256()
     size = 0
     request = Request(uri, headers={"User-Agent": "JobPilot-updater/1.0"})
-    with urlopen(request, timeout=45) as response, destination.open("xb") as file:
+    with (
+        urlopen(
+            request, timeout=45, context=ssl.create_default_context(cafile=certifi.where())
+        ) as response,
+        destination.open("xb") as file,
+    ):
         while chunk := response.read(256 * 1024):
             size += len(chunk)
             if size > _MAX_DOWNLOAD:
