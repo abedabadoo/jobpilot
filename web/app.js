@@ -272,9 +272,12 @@
         const title = String(a.title || '').localeCompare(String(b.title || ''), undefined, {
           sensitivity: 'base',
         });
-        return title || String(a.company || '').localeCompare(String(b.company || ''), undefined, {
-          sensitivity: 'base',
-        });
+        return (
+          title ||
+          String(a.company || '').localeCompare(String(b.company || ''), undefined, {
+            sensitivity: 'base',
+          })
+        );
       }
       const value = key === 'fit' ? fitNumber : (job) => Date.parse(job.posted_at);
       const first = value(a);
@@ -295,11 +298,14 @@
     document.querySelectorAll('[data-opportunity-sort]').forEach((button) => {
       const active = button.dataset.opportunitySort === key;
       const heading = button.closest('th');
-      heading.setAttribute('aria-sort', active
-        ? direction === 'asc' ? 'ascending' : 'descending'
-        : 'none');
+      heading.setAttribute(
+        'aria-sort',
+        active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none',
+      );
       button.querySelector('.sort-indicator').textContent = active
-        ? direction === 'asc' ? '↑' : '↓'
+        ? direction === 'asc'
+          ? '↑'
+          : '↓'
         : '↕';
     });
     $('opportunitySortMobile').value = key ? `${key}-${direction}` : 'default';
@@ -1890,16 +1896,20 @@
     node.addEventListener('click', () => {
       const key = node.dataset.opportunitySort;
       const preferred = key === 'opportunity' ? 'asc' : 'desc';
-      const direction = opportunitySort.key !== key
-        ? preferred
-        : opportunitySort.direction === preferred ? (preferred === 'asc' ? 'desc' : 'asc') : '';
+      const direction =
+        opportunitySort.key !== key
+          ? preferred
+          : opportunitySort.direction === preferred
+            ? preferred === 'asc'
+              ? 'desc'
+              : 'asc'
+            : '';
       setOpportunitySort(direction ? key : '', direction);
     });
   });
   $('opportunitySortMobile').addEventListener('change', (event) => {
-    const [key, direction] = event.target.value === 'default'
-      ? ['', '']
-      : event.target.value.split('-');
+    const [key, direction] =
+      event.target.value === 'default' ? ['', ''] : event.target.value.split('-');
     setOpportunitySort(key, direction);
   });
   async function checkJobPilotUpdates() {
@@ -1926,7 +1936,11 @@
     }
   }
   async function installJobPilotUpdate() {
-    if (!window.confirm('Download the verified JobPilot update and restart the desktop app? Save and close any open ResumeForge editor first. Your jobs, settings and documents will be preserved.'))
+    if (
+      !window.confirm(
+        'Download the verified JobPilot update and restart the desktop app? Save and close any open ResumeForge editor first. Your jobs, settings and documents will be preserved.',
+      )
+    )
       return;
     const control = $('installJobPilotUpdate');
     control.disabled = true;
@@ -1937,7 +1951,10 @@
       $('jobPilotUpdateStatus').textContent = result.message || 'The installer has started.';
       control.hidden = true;
     } catch (error) {
-      $('jobPilotUpdateStatus').textContent = friendlyMessage(error.message, 'The update could not be installed.');
+      $('jobPilotUpdateStatus').textContent = friendlyMessage(
+        error.message,
+        'The update could not be installed.',
+      );
       control.disabled = false;
       $('checkJobPilotUpdates').disabled = false;
     }
