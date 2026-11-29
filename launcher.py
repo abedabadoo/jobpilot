@@ -433,8 +433,30 @@ def main() -> int:
     parser.add_argument(
         "--verify-timeout", type=float, default=45, help="Dashboard diagnostic deadline"
     )
+    parser.add_argument(
+        "--verify-windows-runtime",
+        action="store_true",
+        help="Initialize the packaged Windows WebView2 backend without opening user data",
+    )
     parser.add_argument("--report", type=Path, help="Save command results as JSON")
     args = parser.parse_args()
+    if args.verify_windows_runtime:
+        if args.report is None:
+            parser.error("--verify-windows-runtime requires --report")
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if sys.platform != "win32":
+                raise RuntimeError("The Windows runtime diagnostic requires Windows")
+            from webview.guilib import initialize
+
+            backend = initialize("edgechromium")
+            if backend.renderer != "edgechromium":
+                raise RuntimeError("The Edge WebView2 renderer is unavailable")
+            result = {"ok": True, "renderer": backend.renderer}
+        except Exception as error:
+            result = {"ok": False, "error": str(error)}
+        args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        return 0 if result["ok"] else 1
     if args.verify_dashboard:
         if args.report is None:
             parser.error("--verify-dashboard requires --report")
