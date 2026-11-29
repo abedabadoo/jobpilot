@@ -292,3 +292,23 @@ def test_saved_fit_decays_without_search_and_preserves_first_discovery(monitor_a
     assert verified["created_at"] == first
     service.store.update_job(row["id"], posted_at=(now - timedelta(days=8)).isoformat())
     assert service.store.get_job(row["id"])["fit"] == 80
+
+
+def test_filtered_rediscovery_recovers_real_date_without_removing_saved_role(monitor_api, monkeypatch):
+    service, _, _ = monitor_api
+    from jobpilot import collectors
+
+    service.store.set("settings", {**service.settings(), "min_fit": 80})
+    saved = service.store.add_job(posting("recover-date", posted_at=None))
+    date = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
+    monkeypatch.setattr(
+        collectors, "discover", lambda *_: [posting("recover-date", posted_at=date)]
+    )
+    monkeypatch.setattr(service, "score_job", lambda *_: 50)
+    monkeypatch.setattr(collectors, "get_last_errors", lambda: [])
+    monkeypatch.setattr(collectors, "get_last_search_result", lambda: {"sources": []})
+    service.discover_once()
+    job = service.store.get_job(saved["id"])
+    assert job["posted_at"] == date
+    assert job["created_at"] == saved["created_at"]
+    assert job["status"] == saved["status"]

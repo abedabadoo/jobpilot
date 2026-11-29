@@ -32,6 +32,7 @@ from .core import (
     canonical_url,
     eligibility,
     facts_map,
+    freshness,
     qualification_score,
     role_assessment,
     score_job,
@@ -360,11 +361,19 @@ def refresh_qualification_scores(profile, conf):
         if store.get("fit_scoring_signature") == signature:
             return False
         for job in store.jobs():
-            if job.get("status") not in ("queued", "needs_review", "review_required", "prepared"):
+            if job.get("applied") or job.get("status") in {
+                "confirmed",
+                "manually_verified",
+                "applied",
+                "preparing",
+                "applying",
+                "submitting",
+            }:
                 continue
-            if job.get("applied") or len(str(job.get("description") or "")) < 80:
-                continue
-            if role_assessment(job, profile, conf)[0] == "excluded":
+            excluded_company = str(job.get("company") or "").casefold() in {
+                company.casefold() for company in conf.get("excluded_companies", [])
+            }
+            if excluded_company or role_assessment(job, profile, conf)[0] == "excluded":
                 base = 0
             else:
                 base = qualification_score(job, profile, conf)
@@ -424,6 +433,12 @@ def discover_once():
             for key in ["url", "source_url", "apply_url"]
             if existing.get(key)
         }
+        existing_routes = {
+            canonical_url(existing[key]): existing["id"]
+            for existing in existing_jobs
+            for key in ("url", "source_url", "apply_url")
+            if existing.get(key)
+        }
         before = len(existing_ids)
         jobs = collectors.discover(conf, profile)
         for job in jobs:
@@ -435,6 +450,20 @@ def discover_once():
             job = classify_job(job, profile, conf)
             if job.get("status") == "skipped":
                 row["filtered"] += 1
+                # A posting below the new threshold can still provide a genuine
+                # date for a saved opportunity. Do not reopen or delete it.
+                if freshness(job.get("posted_at")) < 5:
+                    for key in ("url", "source_url", "apply_url"):
+                        existing_id = (
+                            existing_routes.get(canonical_url(job[key])) if job.get(key) else None
+                        )
+                        if existing_id is None:
+                            continue
+                        with store.lock:
+                            current = store.get_job(existing_id)
+                            if current and freshness(current.get("posted_at")) == 5:
+                                store.update_job(existing_id, posted_at=job["posted_at"])
+                        break
                 if job.get("source") == "email" and canonical_url(job["url"]) in email_routes:
                     store.add_job(job)
                 continue
@@ -2582,6 +2611,11 @@ def _research_email_batch(job_id=None):
                 # The stable alert row may already be bookmarked. Preserve its
                 # ID and job identity while updating its public posting details.
                 enriched.pop("url", None)
+                if (
+                    freshness(current.get("posted_at")) < 5
+                    and freshness(enriched.get("posted_at")) == 5
+                ):
+                    enriched.pop("posted_at", None)
                 enriched.setdefault("note", "")
                 enriched.setdefault("review_reason", None)
                 if duplicate:
