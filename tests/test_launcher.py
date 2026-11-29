@@ -334,3 +334,48 @@ def test_dashboard_verification_rejects_nonloopback_before_opening_ui(tmp_path, 
     monkeypatch.setattr(launcher, "show_dashboard", lambda *args: pytest.fail("dashboard opened"))
     assert launcher.main() == 1
     assert "loopback" in json.loads(report.read_text())["error"]
+
+
+@pytest.mark.parametrize("renderer, expected", [("edgechromium", 0), ("mshtml", 1)])
+def test_windows_runtime_probe_uses_native_backend_without_user_data(
+    tmp_path, monkeypatch, renderer, expected
+):
+    import sys
+    from types import SimpleNamespace
+
+    launcher = launcher_module()
+    report = tmp_path / "runtime.json"
+    calls = []
+
+    def initialize(gui):
+        calls.append(gui)
+        return SimpleNamespace(renderer=renderer)
+
+    monkeypatch.setitem(sys.modules, "webview.guilib", SimpleNamespace(initialize=initialize))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        sys, "argv", ["JobPilot", "--verify-windows-runtime", "--report", str(report)]
+    )
+    monkeypatch.setattr(launcher, "app_paths", lambda: pytest.fail("user data accessed"))
+    assert launcher.main() == expected
+    assert calls == ["edgechromium"]
+    assert json.loads(report.read_text())["ok"] is (expected == 0)
+
+
+def test_windows_runtime_probe_reports_clr_failure(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    launcher = launcher_module()
+    report = tmp_path / "runtime.json"
+
+    def initialize(gui):
+        raise RuntimeError("Failed to resolve Python.Runtime.Loader.Initialize")
+
+    monkeypatch.setitem(sys.modules, "webview.guilib", SimpleNamespace(initialize=initialize))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        sys, "argv", ["JobPilot", "--verify-windows-runtime", "--report", str(report)]
+    )
+    assert launcher.main() == 1
+    assert "Python.Runtime.Loader.Initialize" in json.loads(report.read_text())["error"]

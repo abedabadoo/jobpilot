@@ -79,6 +79,45 @@ if ($SkipDependencies) {
     Set-Content -LiteralPath (Join-Path $runtimeStage 'requirements.sha256') -Value $runtimeFingerprint
 }
 
+# The official ZIP may have Mark-of-the-Web propagated to its DLLs when
+# extracted by Explorer. .NET refuses to load those managed assemblies.
+# Only unblock the explicitly selected app payload, never the user's data.
+$internal = Join-Path $BuildRoot '_internal'
+Get-ChildItem -LiteralPath $internal -Recurse -File -Filter '*.dll' | Unblock-File
+$webviewRoot = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\EdgeWebView\Application'
+if (-not (Test-Path -LiteralPath $webviewRoot)) {
+    $setupRoot = Join-Path $DataRoot 'setup'
+    New-Item -ItemType Directory -Path $setupRoot -Force | Out-Null
+    $webviewInstaller = Join-Path $setupRoot 'MicrosoftEdgeWebview2Setup.exe'
+    Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $webviewInstaller
+    $webviewSetup = Start-Process -FilePath $webviewInstaller -ArgumentList '/silent','/install' -WindowStyle Hidden -Wait -PassThru
+    if ($webviewSetup.ExitCode -ne 0) { throw "WebView2 setup failed: $($webviewSetup.ExitCode)" }
+}
+
+# Fail before stopping or replacing the existing app if its new Windows
+# native runtime cannot initialize. This does not start the worker.
+$probeDir = Join-Path $DataRoot 'setup'
+New-Item -ItemType Directory -Path $probeDir -Force | Out-Null
+$probeReport = Join-Path $probeDir ('desktop-runtime-' + [guid]::NewGuid() + '.json')
+$probe = Start-Process -FilePath (Join-Path $BuildRoot 'JobPilot.exe') `
+    -ArgumentList @('--verify-windows-runtime', '--report', ('"' + $probeReport + '"')) -PassThru
+try {
+    if (-not $probe.WaitForExit(30000)) {
+        Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue
+        throw 'Windows desktop runtime verification timed out. Existing app files are intact.'
+    }
+    if ($probe.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $probeReport)) {
+        $detail = if (Test-Path -LiteralPath $probeReport) { Get-Content -LiteralPath $probeReport -Raw } else { 'No report' }
+        throw "Windows desktop runtime verification failed. Existing app files are intact. $detail"
+    }
+    $probeResult = Get-Content -LiteralPath $probeReport -Raw | ConvertFrom-Json
+    if (-not $probeResult.ok -or $probeResult.renderer -ne 'edgechromium') {
+        throw 'Windows desktop runtime did not initialize Edge WebView2. Existing app files are intact.'
+    }
+} finally {
+    Remove-Item -LiteralPath $probeReport -ErrorAction SilentlyContinue
+}
+
 $desktop = Join-Path $InstallRoot 'JobPilot.exe'
 if (Test-Path -LiteralPath $desktop) {
     $dashboardProcesses = @(Get-CimInstance Win32_Process -Filter "Name = 'JobPilot.exe'" |
@@ -144,6 +183,7 @@ foreach ($filename in @('launcher.py','requirements.lock','requirements-runtime.
 }
 Copy-Item -LiteralPath (Join-Path $BuildRoot 'JobPilot.exe') -Destination (Join-Path $InstallRoot 'JobPilot.exe') -Force
 Copy-Item -LiteralPath (Join-Path $BuildRoot '_internal') -Destination $InstallRoot -Recurse -Force
+Get-ChildItem -LiteralPath (Join-Path $InstallRoot '_internal') -Recurse -File -Filter '*.dll' | Unblock-File
 if (-not $SkipDependencies) {
     if (Test-Path -LiteralPath $runtime) { Move-Item -LiteralPath $runtime -Destination $runtimePrevious }
     try {
@@ -156,15 +196,6 @@ if (-not $SkipDependencies) {
     }
     if (Test-Path -LiteralPath $runtimePrevious) { Remove-Item -LiteralPath $runtimePrevious -Recurse -Force }
     $runtimePython = Join-Path $runtime 'Scripts\python.exe'
-}
-$webviewRoot = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\EdgeWebView\Application'
-if (-not (Test-Path -LiteralPath $webviewRoot)) {
-    $setupRoot = Join-Path $DataRoot 'setup'
-    New-Item -ItemType Directory -Path $setupRoot -Force | Out-Null
-    $webviewInstaller = Join-Path $setupRoot 'MicrosoftEdgeWebview2Setup.exe'
-    Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $webviewInstaller
-    $webviewSetup = Start-Process -FilePath $webviewInstaller -ArgumentList '/silent','/install' -WindowStyle Hidden -Wait -PassThru
-    if ($webviewSetup.ExitCode -ne 0) { throw "WebView2 setup failed: $($webviewSetup.ExitCode)" }
 }
 $installedPaths = [ordered]@{
     source = $InstallRoot

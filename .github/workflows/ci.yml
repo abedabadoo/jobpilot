@@ -62,8 +62,14 @@ jobs:
         run: |
           $python = (Get-Command python).Source
           ./scripts/Build-JobPilot.ps1 -BuildPython $python
+          # Simulate Explorer extracting a browser-downloaded release ZIP.
+          $runtimeDll = 'build/desktop-dist/JobPilot/_internal/pythonnet/runtime/Python.Runtime.dll'
+          Set-Content -LiteralPath $runtimeDll -Stream Zone.Identifier -Value "[ZoneTransfer]`nZoneId=3"
+          if (!(Get-Item -LiteralPath $runtimeDll -Stream Zone.Identifier -ErrorAction SilentlyContinue)) { throw 'Failed to simulate a downloaded DLL' }
           $install = Join-Path $env:RUNNER_TEMP JobPilot-Smoke
           ./scripts/Install-JobPilot.ps1 -Python $python -InstallRoot $install
+          $installedDll = Join-Path $install '_internal/pythonnet/runtime/Python.Runtime.dll'
+          if (Get-Item -LiteralPath $installedDll -Stream Zone.Identifier -ErrorAction SilentlyContinue) { throw 'Installed runtime DLL is still blocked' }
           $state = Join-Path $install 'data/preserve.txt'
           Set-Content -LiteralPath $state -Value 'keep'
           ./scripts/Install-JobPilot.ps1 -Python $python -InstallRoot $install -SkipDependencies
@@ -71,6 +77,12 @@ jobs:
           $report = Join-Path $env:RUNNER_TEMP jobpilot-diagnostic.json
           $result = Start-Process (Join-Path $install JobPilot.exe) -ArgumentList '--diagnose', '--report', $report -Wait -PassThru
           if ($result.ExitCode -ne 0 -or !(Test-Path -LiteralPath $report)) { throw 'Installed desktop did not report diagnostics' }
+          $runtimeReport = Join-Path $env:RUNNER_TEMP jobpilot-windows-runtime.json
+          $result = Start-Process (Join-Path $install JobPilot.exe) -ArgumentList '--verify-windows-runtime', '--report', ('"' + $runtimeReport + '"') -PassThru
+          if (!$result.WaitForExit(30000)) { Stop-Process -Id $result.Id -Force; throw 'Windows runtime smoke timed out' }
+          if ($result.ExitCode -ne 0 -or !(Test-Path -LiteralPath $runtimeReport)) { throw 'Installed Windows runtime failed to initialize' }
+          $native = Get-Content -LiteralPath $runtimeReport -Raw | ConvertFrom-Json
+          if (!$native.ok -or $native.renderer -ne 'edgechromium') { throw 'Native Windows renderer was not initialized' }
       - name: Assemble the downloadable update
         shell: pwsh
         run: |
