@@ -159,7 +159,10 @@ def build(output: Path, *, dmg: bool = False) -> Path:
                 break
             if "Resource busy" not in (completed.stderr + completed.stdout) or attempt == 2:
                 raise subprocess.CalledProcessError(
-                    completed.returncode, command, output=completed.stdout, stderr=completed.stderr
+                    completed.returncode,
+                    command,
+                    output=completed.stdout,
+                    stderr=completed.stderr,
                 )
             dmg_path.unlink(missing_ok=True)
             time.sleep(3 * (attempt + 1))
