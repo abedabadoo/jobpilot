@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
@@ -17,9 +16,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import zipfile
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 from urllib.request import Request, urlopen
-import zipfile
 
 from . import __version__
 from ._release import BUILD_SHA
