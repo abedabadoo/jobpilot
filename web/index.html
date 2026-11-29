@@ -190,7 +190,7 @@
               </div>
               <div class="opportunity-sort-mobile">
                 <label for="opportunitySortMobile">Sort opportunities</label>
-                <select id="opportunitySortMobile" aria-label="Sort opportunities">
+                <select aria-label="Sort opportunities" id="opportunitySortMobile">
                   <option value="default">Recommended order</option>
                   <option value="opportunity-asc">Opportunity A–Z</option>
                   <option value="opportunity-desc">Opportunity Z–A</option>
@@ -204,9 +204,33 @@
                 <table class="jobs-table">
                   <thead>
                     <tr>
-                      <th aria-sort="none"><button type="button" class="sort-heading" data-opportunity-sort="opportunity">Opportunity <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-                      <th aria-sort="none"><button type="button" class="sort-heading" data-opportunity-sort="posted">Posted <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-                      <th aria-sort="none"><button type="button" class="sort-heading" data-opportunity-sort="fit">Fit <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                      <th aria-sort="none">
+                        <button
+                          class="sort-heading"
+                          data-opportunity-sort="opportunity"
+                          type="button"
+                        >
+                          Opportunity <span aria-hidden="true" class="sort-indicator">↕</span>
+                        </button>
+                      </th>
+                      <th aria-sort="none">
+                        <button
+                          class="sort-heading"
+                          data-opportunity-sort="posted"
+                          type="button"
+                        >
+                          Posted <span aria-hidden="true" class="sort-indicator">↕</span>
+                        </button>
+                      </th>
+                      <th aria-sort="none">
+                        <button
+                          class="sort-heading"
+                          data-opportunity-sort="fit"
+                          type="button"
+                        >
+                          Fit <span aria-hidden="true" class="sort-indicator">↕</span>
+                        </button>
+                      </th>
                       <th>Review</th>
                       <th>Applied?</th>
                       <th><span class="sr-only">Remove</span></th>
@@ -510,21 +534,24 @@ Cloud Security Engineer"
             </div>
           </div>
         </form>
-        <section class="panel update-panel" aria-labelledby="jobPilotUpdateHeading">
+        <section aria-labelledby="jobPilotUpdateHeading" class="panel update-panel">
           <div class="panel-heading">
             <div>
               <h2 id="jobPilotUpdateHeading">JobPilot updates</h2>
-              <p>Check for a verified release and install it without losing your saved jobs or documents.</p>
+              <p>
+                Check for a verified release and install it without losing your saved jobs or
+                documents.
+              </p>
             </div>
           </div>
           <div class="update-actions">
-            <button type="button" class="button secondary" id="checkJobPilotUpdates">
+            <button class="button secondary" id="checkJobPilotUpdates" type="button">
               <span data-icon="refresh"></span>Check for updates
             </button>
-            <button type="button" class="button primary" id="installJobPilotUpdate" hidden>
+            <button class="button primary" hidden id="installJobPilotUpdate" type="button">
               <span data-icon="download"></span>Download and install update
             </button>
-            <p class="form-note" id="jobPilotUpdateStatus" role="status" aria-live="polite">
+            <p aria-live="polite" class="form-note" id="jobPilotUpdateStatus" role="status">
               Updates are checked only when you click the button. Existing work is preserved.
             </p>
           </div>
