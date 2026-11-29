@@ -1797,20 +1797,66 @@ option {
 }
 
 /* Sorting is shared by the installed native dashboard and its local renderer. */
-.sort-heading { display: inline-flex; align-items: center; gap: 7px; padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.sort-heading:hover, .sort-heading:focus-visible { color: #89f0d1; }
-.sort-heading:focus-visible { outline: 2px solid #89f0d1; outline-offset: 4px; }
-.sort-indicator { font-size: 15px; color: #75dfc7; }
-.opportunity-sort-mobile { display: none; }
-@media (max-width: 1150px) {
-  .opportunity-sort-mobile { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-top: 1px solid var(--border); }
-  .opportunity-sort-mobile label { white-space: nowrap; font-size: 13px; color: var(--muted); }
-  .opportunity-sort-mobile select { min-width: 0; flex: 1; }
+.sort-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
-
-.update-panel { margin-top: 22px; }
-.update-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 0 24px 22px; }
-.update-actions .form-note { flex-basis: 100%; margin: 0; }
+.sort-heading:hover,
+.sort-heading:focus-visible {
+  color: #89f0d1;
+}
+.sort-heading:focus-visible {
+  outline: 2px solid #89f0d1;
+  outline-offset: 4px;
+}
+.sort-indicator {
+  font-size: 15px;
+  color: #75dfc7;
+}
+.opportunity-sort-mobile {
+  display: none;
+}
+@media (max-width: 1150px) {
+  .opportunity-sort-mobile {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--border);
+  }
+  .opportunity-sort-mobile label {
+    white-space: nowrap;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .opportunity-sort-mobile select {
+    min-width: 0;
+    flex: 1;
+  }
+}
+.update-panel {
+  margin-top: 22px;
+}
+.update-actions {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 0 24px 22px;
+}
+.update-actions .form-note {
+  flex-basis: 100%;
+  margin: 0;
+}
 @media (max-width: 700px) {
-  .update-actions { padding: 0 16px 20px; }
+  .update-actions {
+    padding: 0 16px 20px;
+  }
 }
