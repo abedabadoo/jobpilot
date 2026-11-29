@@ -1,0 +1,71 @@
+name: Publish verified JobPilot desktop release
+
+on:
+  workflow_run:
+    workflows: ["CI", "macOS application"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: jobpilot-release-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Publish only when Windows CI and Intel Mac smoke tests passed for the exact current main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          main_sha="$(gh api "repos/$GH_REPO/branches/main" --jq '.commit.sha')"
+          if [[ "$main_sha" != "$SHA" ]]; then
+            echo "A newer main commit exists. Skip this superseded build."
+            exit 0
+          fi
+          all_runs="$(gh api "repos/$GH_REPO/actions/runs?head_sha=$SHA&per_page=100")"
+          run_for() {
+            jq -r --arg name "$1" '
+              [.workflow_runs[] | select(
+                .name == $name and .head_branch == "main" and .event == "push"
+                and .status == "completed" and .conclusion == "success"
+              )] | sort_by(.run_attempt) | last | .id // empty
+            ' <<<"$all_runs"
+          }
+          ci_run="$(run_for CI)"
+          mac_run="$(run_for 'macOS application')"
+          if [[ -z "$ci_run" || -z "$mac_run" ]]; then
+            echo "Both matching workflows are not yet green. The other completion event will retry."
+            exit 0
+          fi
+          version="$(python -c 'import re,pathlib; print(re.search(r"__version__\s*=\s*\"([^\"]+)\"", pathlib.Path("jobpilot/__init__.py").read_text()).group(1))')"
+          tag="v${version}-${SHA:0:12}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "This verified commit was already published."
+            exit 0
+          fi
+          mkdir -p downloads/windows downloads/mac release
+          gh run download "$ci_run" --repo "$GH_REPO" --name JobPilot-Windows-x64 --dir downloads/windows
+          gh run download "$mac_run" --repo "$GH_REPO" --name JobPilot-macOS-x86_64 --dir downloads/mac
+          cp downloads/windows/JobPilot-Windows-x64.zip release/
+          cp downloads/mac/JobPilot-x86_64.app.zip release/
+          cp downloads/mac/JobPilot-x86_64.dmg release/
+          cp downloads/mac/Install-JobPilot-macOS.command release/
+          (cd release && sha256sum JobPilot-Windows-x64.zip JobPilot-x86_64.app.zip JobPilot-x86_64.dmg Install-JobPilot-macOS.command > SHA256SUMS.txt)
+          gh release create "$tag" release/* --target "$SHA" --latest \
+            --title "JobPilot ${version} (${SHA:0:12})" \
+            --notes "Combined Intel Mac and Windows desktop apps, verified by the matching GitHub CI and native Mac smoke tests. Preserve your data when upgrading with the included installers."
+          echo "Published verified release $tag"
