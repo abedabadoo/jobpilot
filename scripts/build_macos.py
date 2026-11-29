@@ -8,6 +8,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -136,21 +137,32 @@ def build(output: Path, *, dmg: bool = False) -> Path:
     )
     shutil.copy2(source / "scripts/Install-JobPilot-macOS.command", output)
     if dmg:
-        subprocess.run(
-            [
-                "hdiutil",
-                "create",
-                "-volname",
-                "JobPilot",
-                "-srcfolder",
-                str(application),
-                "-ov",
-                "-format",
-                "UDZO",
-                str(output / f"JobPilot-{architecture}.dmg"),
-            ],
-            check=True,
-        )
+        dmg_path = output / f"JobPilot-{architecture}.dmg"
+        command = [
+            "hdiutil",
+            "create",
+            "-volname",
+            "JobPilot",
+            "-srcfolder",
+            str(application),
+            "-ov",
+            "-format",
+            "UDZO",
+            str(dmg_path),
+        ]
+        # Hosted Intel runners occasionally report "Resource busy" while
+        # diskimages-helper releases another image. Retry only that transient
+        # condition; never mask an actual packaging or signing failure.
+        for attempt in range(3):
+            completed = subprocess.run(command, capture_output=True, text=True, check=False)
+            if completed.returncode == 0:
+                break
+            if "Resource busy" not in (completed.stderr + completed.stdout) or attempt == 2:
+                raise subprocess.CalledProcessError(
+                    completed.returncode, command, output=completed.stdout, stderr=completed.stderr
+                )
+            dmg_path.unlink(missing_ok=True)
+            time.sleep(3 * (attempt + 1))
     return archive
 
 
