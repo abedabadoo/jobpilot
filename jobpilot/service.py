@@ -270,6 +270,7 @@ def classify_job(job, profile, conf):
     job = {k: v for k, v in job.items() if k in fields}
     job["status"] = "queued"
     job["fit"] = 0
+    job["qualification_fit"] = 0
     if job.get("company", "").casefold() in [
         x.casefold() for x in conf.get("excluded_companies", [])
     ]:

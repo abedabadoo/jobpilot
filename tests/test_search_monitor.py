@@ -270,6 +270,7 @@ def test_search_repairs_an_existing_alert_that_correct_metadata_now_filters(
     saved = service.store.get_job(old["id"])
     assert saved["title"] == "Retail Store Manager"
     assert saved["status"] == "skipped"
+    assert saved["fit"] == 0
     assert len(service.store.jobs()) == 1
 
 
@@ -290,11 +291,15 @@ def test_saved_fit_decays_without_search_and_preserves_first_discovery(monitor_a
     assert verified["fit"] == 100
     assert verified["fit_recency_basis"] == "posted"
     assert verified["created_at"] == first
+    assert service._automatic_resume_due(verified)
     service.store.update_job(row["id"], posted_at=(now - timedelta(days=8)).isoformat())
     assert service.store.get_job(row["id"])["fit"] == 80
+    aged = service.store.update_job(row["id"], qualification_fit=90)
+    assert aged["fit"] == 72
+    assert not service._automatic_resume_due(aged)
 
 
-def test_filtered_rediscovery_recovers_real_date_without_removing_saved_role(monitor_api, monkeypatch):
+def test_filtered_rediscovery_recovers_date_without_removing_role(monitor_api, monkeypatch):
     service, _, _ = monitor_api
     from jobpilot import collectors
 
