@@ -30,6 +30,8 @@ jobs:
         with:
           python-version: '3.13'
           cache: pip
+      - name: Stamp packaged build identity
+        run: echo "BUILD_SHA = '$GITHUB_SHA'" > jobpilot/_release.py
       - name: Install native dependencies
         id: dependencies
         run: python -m pip install -e '.[dev,build]'
