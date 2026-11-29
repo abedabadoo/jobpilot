@@ -28,7 +28,15 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import __version__, resumeforge_bridge, updates
 from .assets import asset_directory
 from .autofill import ExtensionAPI
-from .core import canonical_url, eligibility, facts_map, role_assessment, score_job
+from .core import (
+    canonical_url,
+    eligibility,
+    facts_map,
+    freshness,
+    qualification_score,
+    role_assessment,
+    score_job,
+)
 from .local_profile import adopt_local_profile
 from .platforms import SystemSleepInhibitor, application_data_dir
 from .store import Store
@@ -262,6 +270,7 @@ def classify_job(job, profile, conf):
     job = {k: v for k, v in job.items() if k in fields}
     job["status"] = "queued"
     job["fit"] = 0
+    job["qualification_fit"] = 0
     if job.get("company", "").casefold() in [
         x.casefold() for x in conf.get("excluded_companies", [])
     ]:
@@ -271,6 +280,7 @@ def classify_job(job, profile, conf):
     if role_status == "excluded":
         job.update(status="skipped", note=role_note)
         return job
+    job["qualification_fit"] = qualification_score(job, profile, conf)
     job["fit"] = score_job(job, profile, conf)
     geo, reason = eligibility(job, conf)
     if geo == "excluded":
@@ -340,6 +350,41 @@ def search_due():
     return bool(next_check and datetime.fromisoformat(next_check) <= _search_clock())
 
 
+def refresh_qualification_scores(profile, conf):
+    """Migrate saved scores once per formula/profile, not on every UI poll."""
+    signature = sha256(
+        json.dumps(
+            {"version": 3, "roles": conf["target_roles"], "skills": profile.get("skills", [])},
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()
+    with store.lock:
+        if store.get("fit_scoring_signature") == signature:
+            return False
+        for job in store.jobs():
+            if job.get("applied") or job.get("status") in {
+                "confirmed",
+                "manually_verified",
+                "applied",
+                "preparing",
+                "applying",
+                "submitting",
+            }:
+                continue
+            excluded_company = str(job.get("company") or "").casefold() in {
+                company.casefold() for company in conf.get("excluded_companies", [])
+            }
+            if excluded_company or role_assessment(job, profile, conf)[0] == "excluded":
+                base = 0
+            else:
+                base = qualification_score(job, profile, conf)
+            store.update_job(
+                job["id"], qualification_fit=base, fit=score_job(job, profile, conf) if base else 0
+            )
+        store.set("fit_scoring_signature", signature)
+        return True
+
+
 def discover_once():
     from . import collectors
 
@@ -370,26 +415,7 @@ def discover_once():
 
     try:
         existing_jobs = store.jobs()
-        fit_signature = sha256(
-            json.dumps(
-                {
-                    "version": 2,
-                    "roles": conf["target_roles"],
-                    "skills": profile.get("skills", []),
-                },
-                sort_keys=True,
-            ).encode("utf-8")
-        ).hexdigest()
-        if store.get("fit_scoring_signature") != fit_signature:
-            for existing in existing_jobs:
-                if (
-                    existing.get("status") in ("queued", "needs_review", "review_required")
-                    and len(str(existing.get("description", ""))) >= 80
-                ):
-                    updated_fit = score_job(existing, profile, conf)
-                    if updated_fit != existing.get("fit"):
-                        store.update_job(existing["id"], fit=updated_fit)
-            store.set("fit_scoring_signature", fit_signature)
+        if refresh_qualification_scores(profile, conf):
             existing_jobs = store.jobs()
         known_greenhouse = set(conf["_greenhouse_learned_boards"])
         for existing in existing_jobs:
@@ -408,6 +434,12 @@ def discover_once():
             for key in ["url", "source_url", "apply_url"]
             if existing.get(key)
         }
+        existing_routes = {
+            canonical_url(existing[key]): existing["id"]
+            for existing in existing_jobs
+            for key in ("url", "source_url", "apply_url")
+            if existing.get(key)
+        }
         before = len(existing_ids)
         jobs = collectors.discover(conf, profile)
         for job in jobs:
@@ -419,6 +451,20 @@ def discover_once():
             job = classify_job(job, profile, conf)
             if job.get("status") == "skipped":
                 row["filtered"] += 1
+                # A posting below the new threshold can still provide a genuine
+                # date for a saved opportunity. Do not reopen or delete it.
+                if freshness(job.get("posted_at")) < 5:
+                    for key in ("url", "source_url", "apply_url"):
+                        existing_id = (
+                            existing_routes.get(canonical_url(job[key])) if job.get(key) else None
+                        )
+                        if existing_id is None:
+                            continue
+                        with store.lock:
+                            current = store.get_job(existing_id)
+                            if current and freshness(current.get("posted_at")) == 5:
+                                store.update_job(existing_id, posted_at=job["posted_at"])
+                        break
                 if job.get("source") == "email" and canonical_url(job["url"]) in email_routes:
                     store.add_job(job)
                 continue
@@ -935,6 +981,7 @@ def application_loop():
                     adopt_local_profile(
                         store, resumeforge_bridge.master_workspace(), score_job, settings()
                     )
+                    refresh_qualification_scores(store.get("profile"), settings())
             except (OSError, sqlite3.OperationalError):
                 # The saved profile is committed only after rescoring. A transient
                 # error can be retried without taking the dashboard or queue down.
@@ -1003,6 +1050,7 @@ def health_loop():
 @asynccontextmanager
 async def lifespan(app):
     store.recover()
+    refresh_qualification_scores(store.get("profile"), settings())
     if settings()["application_mode"] == "assist":
         for job in store.jobs():
             handoff = job.get("browser_handoff") or {}
@@ -2564,6 +2612,11 @@ def _research_email_batch(job_id=None):
                 # The stable alert row may already be bookmarked. Preserve its
                 # ID and job identity while updating its public posting details.
                 enriched.pop("url", None)
+                if (
+                    freshness(current.get("posted_at")) < 5
+                    and freshness(enriched.get("posted_at")) == 5
+                ):
+                    enriched.pop("posted_at", None)
                 enriched.setdefault("note", "")
                 enriched.setdefault("review_reason", None)
                 if duplicate:

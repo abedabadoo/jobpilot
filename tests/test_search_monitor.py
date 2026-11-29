@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from test_api import api
@@ -270,4 +270,50 @@ def test_search_repairs_an_existing_alert_that_correct_metadata_now_filters(
     saved = service.store.get_job(old["id"])
     assert saved["title"] == "Retail Store Manager"
     assert saved["status"] == "skipped"
+    assert saved["fit"] == 0
     assert len(service.store.jobs()) == 1
+
+
+def test_saved_fit_decays_without_search_and_preserves_first_discovery(monitor_api):
+    service, _, _ = monitor_api
+    now = datetime.now(timezone.utc)
+    first = (now - timedelta(days=5)).isoformat()
+    row = service.store.add_job(
+        posting("undated-decay", posted_at=None, created_at=first, qualification_fit=100, fit=100)
+    )
+    assert row["fit"] == 85
+    assert row["fit_recency_basis"] == "first_discovered"
+    assert row["posted_at"] is None
+    refreshed = service.store.add_job(posting("undated-decay", posted_at=None))
+    assert refreshed["created_at"] == first
+    assert refreshed["fit"] == 85
+    verified = service.store.add_job(posting("undated-decay", posted_at=now.isoformat()))
+    assert verified["fit"] == 100
+    assert verified["fit_recency_basis"] == "posted"
+    assert verified["created_at"] == first
+    assert service._automatic_resume_due(verified)
+    service.store.update_job(row["id"], posted_at=(now - timedelta(days=8)).isoformat())
+    assert service.store.get_job(row["id"])["fit"] == 80
+    aged = service.store.update_job(row["id"], qualification_fit=90)
+    assert aged["fit"] == 72
+    assert not service._automatic_resume_due(aged)
+
+
+def test_filtered_rediscovery_recovers_date_without_removing_role(monitor_api, monkeypatch):
+    service, _, _ = monitor_api
+    from jobpilot import collectors
+
+    service.store.set("settings", {**service.settings(), "min_fit": 80})
+    saved = service.store.add_job(posting("recover-date", posted_at=None))
+    date = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
+    monkeypatch.setattr(
+        collectors, "discover", lambda *_: [posting("recover-date", posted_at=date)]
+    )
+    monkeypatch.setattr(service, "score_job", lambda *_: 50)
+    monkeypatch.setattr(collectors, "get_last_errors", lambda: [])
+    monkeypatch.setattr(collectors, "get_last_search_result", lambda: {"sources": []})
+    service.discover_once()
+    job = service.store.get_job(saved["id"])
+    assert job["posted_at"] == date
+    assert job["created_at"] == saved["created_at"]
+    assert job["status"] == saved["status"]

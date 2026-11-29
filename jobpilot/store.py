@@ -9,6 +9,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from .core import (
     BUCKET_LABELS,
     TZ,
+    adjusted_fit,
     canonical_url,
     experience_priority,
     freshness,
@@ -183,6 +184,10 @@ class Store:
         for key in ["source_url", "apply_url"]:
             if incoming.get(key):
                 existing[key] = incoming[key]
+        # A real publication date can repair an unknown date without
+        # changing first discovery or application evidence.
+        if freshness(existing.get("posted_at")) == 5 and freshness(incoming.get("posted_at")) < 5:
+            existing["posted_at"] = incoming["posted_at"]
         if (
             existing.get("documents")
             or existing.get("uncertain")
@@ -224,6 +229,7 @@ class Store:
                 "status",
                 "note",
                 "fit",
+                "qualification_fit",
                 "review_reason",
             ]:
                 if key in incoming:
@@ -237,7 +243,7 @@ class Store:
             or not existing.get("company")
             or existing.get("description_missing")
         )
-        for key in ["title", "company", "location", "posted_at", "requisition_id"]:
+        for key in ["title", "company", "location", "requisition_id"]:
             if not existing.get(key) and incoming.get(key):
                 existing[key] = incoming[key]
         if was_incomplete and incoming.get("title"):
@@ -246,6 +252,8 @@ class Store:
             existing["description"] = incoming["description"]
             existing["description_missing"] = incoming.get("description_missing", False)
             existing["fit"] = incoming.get("fit", existing.get("fit", 0))
+            if "qualification_fit" in incoming:
+                existing["qualification_fit"] = incoming["qualification_fit"]
         handoff = existing.get("browser_handoff") or {}
         manual_active = (
             handoff.get("mode") == "default_browser" and handoff.get("state") != "closed"
@@ -263,6 +271,9 @@ class Store:
 
     def decorate(self, job_id, payload):
         p = dict(payload, id=job_id)
+        base = p.get("qualification_fit")
+        if type(base) is int and 0 <= base <= 100:
+            p.update(adjusted_fit(p, base))
         p["bucket"] = freshness(p.get("posted_at"))
         p["bucket_label"] = BUCKET_LABELS[p["bucket"]]
         p["priority_tier"] = experience_priority(p)

@@ -210,7 +210,7 @@ def role_assessment(job, profile, settings):
     return "eligible", ""
 
 
-def score_job(job, profile, settings):
+def qualification_score(job, profile, settings):
     title = str(job.get("title", "")).lower()
     text = (title + " " + str(job.get("description", ""))).lower()
     roles = settings.get("target_roles", settings.get("search_titles", []))
@@ -246,6 +246,42 @@ def score_job(job, profile, settings):
     return max(
         0, min(100, int(title_score + skill_score + (seniority if relevant else 0) - years_penalty))
     )
+
+
+# Percent multipliers in the same order as the five known-date buckets.
+POSTED_MULTIPLIERS = (100, 98, 95, 90, 80)
+UNKNOWN_MULTIPLIERS = (95, 93, 90, 85, 80)
+
+
+def fit_recency(job, now=None):
+    """Return a percentage multiplier and the evidence used, not a guessed date."""
+    now = now or datetime.now(timezone.utc)
+    bucket = freshness(job.get("posted_at"), now)
+    if bucket < 5:
+        return POSTED_MULTIPLIERS[bucket], "posted"
+    discovered = freshness(job.get("created_at"), now)
+    if discovered == 5:
+        # New unsaved rows start at 95%; missing saved history uses the floor.
+        if not job.get("id") and not job.get("created_at"):
+            return 95, "first_discovered"
+        return 80, "unknown"
+    return UNKNOWN_MULTIPLIERS[discovered], "first_discovered"
+
+
+def adjusted_fit(job, base, now=None):
+    multiplier, basis = fit_recency(job, now)
+    # Round half up so the displayed integer and automatic threshold agree.
+    score = (base * multiplier + 50) // 100
+    return {
+        "fit": score,
+        "qualification_fit": base,
+        "fit_recency_multiplier": multiplier,
+        "fit_recency_basis": basis,
+    }
+
+
+def score_job(job, profile, settings, *, now=None):
+    return adjusted_fit(job, qualification_score(job, profile, settings), now)["fit"]
 
 
 _US_STATES = dict(

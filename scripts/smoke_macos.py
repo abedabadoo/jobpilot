@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -100,12 +101,16 @@ def check(application: Path, report: Path, *, gui: bool = False) -> dict:
                         "title": "Platform Engineer",
                         "company": "Fictional Smoke Employer",
                         "url": "https://example.com/careers/jobpilot-smoke",
+                        "posted_at": datetime.now(timezone.utc).isoformat(),
                         "description": "Build AWS test environments, Python automation, GitHub Actions release pipelines, monitoring, Linux operations, and incident response.",
                     },
                     dashboard_headers,
                 )
                 job = imported["jobs"][0]
                 assert job["fit"] == 80, "The fixture must exercise the exact auto-build threshold"
+                assert job["qualification_fit"] == 80
+                assert job["fit_recency_multiplier"] == 100
+                assert job["fit_recency_basis"] == "posted"
                 job_id = job["id"]
                 deadline = time.monotonic() + 180
                 while True:
