@@ -158,8 +158,10 @@ def test_mac_builder_retries_transient_disk_image_resource_busy(tmp_path, monkey
         elif command[0] == "hdiutil":
             attempts.append(command)
             return subprocess.CompletedProcess(
-                command, 1 if len(attempts) == 1 else 0,
-                stdout="", stderr="hdiutil: create failed - Resource busy" if len(attempts) == 1 else "",
+                command,
+                1 if len(attempts) == 1 else 0,
+                stdout="",
+                stderr="hdiutil: create failed - Resource busy" if len(attempts) == 1 else "",
             )
 
     monkeypatch.setattr(builder.subprocess, "run", run)
