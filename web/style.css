@@ -1807,3 +1807,10 @@ option {
   .opportunity-sort-mobile label { white-space: nowrap; font-size: 13px; color: var(--muted); }
   .opportunity-sort-mobile select { min-width: 0; flex: 1; }
 }
+
+.update-panel { margin-top: 22px; }
+.update-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 0 24px 22px; }
+.update-actions .form-note { flex-basis: 100%; margin: 0; }
+@media (max-width: 700px) {
+  .update-actions { padding: 0 16px 20px; }
+}
