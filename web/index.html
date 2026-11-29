@@ -188,13 +188,25 @@
                   <option value="all">All sources</option>
                 </select>
               </div>
+              <div class="opportunity-sort-mobile">
+                <label for="opportunitySortMobile">Sort opportunities</label>
+                <select id="opportunitySortMobile" aria-label="Sort opportunities">
+                  <option value="default">Recommended order</option>
+                  <option value="opportunity-asc">Opportunity A–Z</option>
+                  <option value="opportunity-desc">Opportunity Z–A</option>
+                  <option value="posted-desc">Posted newest first</option>
+                  <option value="posted-asc">Posted oldest first</option>
+                  <option value="fit-desc">Fit highest first</option>
+                  <option value="fit-asc">Fit lowest first</option>
+                </select>
+              </div>
               <div class="table-wrap">
                 <table class="jobs-table">
                   <thead>
                     <tr>
-                      <th>Opportunity</th>
-                      <th>Posted</th>
-                      <th>Fit</th>
+                      <th aria-sort="none"><button type="button" class="sort-heading" data-opportunity-sort="opportunity">Opportunity <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                      <th aria-sort="none"><button type="button" class="sort-heading" data-opportunity-sort="posted">Posted <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                      <th aria-sort="none"><button type="button" class="sort-heading" data-opportunity-sort="fit">Fit <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
                       <th>Review</th>
                       <th>Applied?</th>
                       <th><span class="sr-only">Remove</span></th>
