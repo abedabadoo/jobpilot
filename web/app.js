@@ -1902,6 +1902,48 @@
       : event.target.value.split('-');
     setOpportunitySort(key, direction);
   });
+  async function checkJobPilotUpdates() {
+    const control = $('checkJobPilotUpdates');
+    const install = $('installJobPilotUpdate');
+    const status = $('jobPilotUpdateStatus');
+    control.disabled = true;
+    install.hidden = true;
+    status.textContent = 'Checking the official JobPilot release…';
+    try {
+      const response = await fetch('/api/updates', { cache: 'no-store' });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || 'The update check was unavailable.');
+      status.textContent = result.available
+        ? result.installable
+          ? `Version ${result.latest_version} is ready. Save any ResumeForge edits before installing.`
+          : 'An update exists, but automatic installation requires the packaged desktop application.'
+        : `JobPilot ${result.current_version} is up to date.`;
+      install.hidden = !result.available || !result.installable;
+    } catch (error) {
+      status.textContent = friendlyMessage(error.message, 'Could not check for updates.');
+    } finally {
+      control.disabled = false;
+    }
+  }
+  async function installJobPilotUpdate() {
+    if (!window.confirm('Download the verified JobPilot update and restart the desktop app? Save and close any open ResumeForge editor first. Your jobs, settings and documents will be preserved.'))
+      return;
+    const control = $('installJobPilotUpdate');
+    control.disabled = true;
+    $('checkJobPilotUpdates').disabled = true;
+    $('jobPilotUpdateStatus').textContent = 'Downloading and verifying the official update…';
+    try {
+      const result = await api('/api/updates/install', {});
+      $('jobPilotUpdateStatus').textContent = result.message || 'The installer has started.';
+      control.hidden = true;
+    } catch (error) {
+      $('jobPilotUpdateStatus').textContent = friendlyMessage(error.message, 'The update could not be installed.');
+      control.disabled = false;
+      $('checkJobPilotUpdates').disabled = false;
+    }
+  }
+  $('checkJobPilotUpdates').addEventListener('click', checkJobPilotUpdates);
+  $('installJobPilotUpdate').addEventListener('click', installJobPilotUpdate);
   $('appliedQuery').addEventListener('input', renderApplied);
   $('clearJobFilters').addEventListener('click', () => {
     $('jobQuery').value = '';
