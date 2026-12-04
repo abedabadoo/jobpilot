@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QComboBox, QGridLayout, QHBoxLayout, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QFileDialog, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QSplitter, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
@@ -133,6 +133,7 @@ class MainWindow(QMainWindow):
         self.worker = None
         self._on_success = None
         self._dirty = False
+        self._pending_workspace = None
         self.signals = TaskSignals(self)
         self.signals.progress.connect(self._progress)
         self.signals.done.connect(self._done)
@@ -149,6 +150,8 @@ class MainWindow(QMainWindow):
         self._create_interface()
         self._show_profile()
         self._restore()
+        if self.job_title and self.job_company:
+            self.setWindowTitle(f"ResumeForge — {self.job_title} at {self.job_company}")
         self._show_settings()
         self._show_analyze_button()
         self.job.textChanged.connect(self._posting_changed)
@@ -229,7 +232,7 @@ class MainWindow(QMainWindow):
         self.edit_bullets_button = button("Edit generated bullets…", "editGenerated", self.edit_generated)
         self.edit_bullets_button.hide()
         footer.addWidget(self.edit_bullets_button, 1, 1)
-        self.export_button = button("Save checked PDF…", "exportButton", self.export_pdf)
+        self.export_button = button("Save checked resume…", "exportButton", self.export_pdf)
         self.export_button.setEnabled(False)
         footer.addWidget(self.export_button, 1, 2)
         self.cover_button = button("Generate Cover Letter", "coverButton", self.create_cover_letter)
@@ -237,13 +240,18 @@ class MainWindow(QMainWindow):
         footer.addWidget(self.cover_button, 2, 2)
         self.cover_status = plain_label("Build a checked resume before creating a cover letter.")
         footer.addWidget(self.cover_status, 3, 0, 1, 3)
-        if not re.fullmatch(r"job-[1-9][0-9]*-[0-9a-f]{12}", self.data_dir.name):
-            details = button("Application details…", "applicationDetails", self.edit_application_details)
-            footer.addWidget(details, 2, 1)
+        self.application_details_button = button(
+            "Application details…", "applicationDetails", self.edit_application_details
+        )
+        self.application_details_button.setVisible(not self._jobpilot_role_workspace())
+        footer.addWidget(self.application_details_button, 2, 1)
         self.cover_timer = QTimer(self)
         self.cover_timer.setInterval(5000)
         self.cover_timer.timeout.connect(self._refresh_cover_status)
         self.cover_timer.start()
+        self.workspace_timer = QTimer(self)
+        self.workspace_timer.setInterval(400)
+        self.workspace_timer.timeout.connect(self._switch_pending_workspace)
         content.addLayout(footer)
         outer.addLayout(content, 1)
         self._fit_workspace()
@@ -596,6 +604,82 @@ class MainWindow(QMainWindow):
         self.status.setText("Workspace saved on this computer.")
         return True
 
+    def _jobpilot_role_workspace(self):
+        return bool(re.fullmatch(r"job-[1-9][0-9]*-[0-9a-f]{12}", self.data_dir.name))
+
+    def _switch_pending_workspace(self):
+        if self._pending_workspace is None:
+            self.workspace_timer.stop()
+        elif self.worker is None and QApplication.activeModalWidget() is None:
+            target = self._pending_workspace
+            self._pending_workspace = None
+            self.workspace_timer.stop()
+            self.switch_workspace(target)
+
+    def switch_workspace(self, target: Path) -> bool:
+        target = Path(target).resolve()
+        if not target.is_dir() or not (target / "draft.json").is_file():
+            self.status.setText("This ResumeForge workspace is unavailable.")
+            return False
+        if target == self.data_dir.resolve():
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            return True
+        if self.worker is not None or QApplication.activeModalWidget() is not None:
+            self._pending_workspace = target
+            self.workspace_timer.start()
+            self.status.setText("The next JobPilot role will open when the current task finishes.")
+            return True
+        if self._dirty and not self.save_workspace():
+            return False
+
+        self.data_dir = target
+        self.profile = Profile.model_validate_json(
+            (Path(__file__).with_name("data") / "abu.profile.json").read_text(encoding="utf-8")
+        )
+        self.settings = default_settings()
+        self.job_company = self.job_title = self.job_posting_url = ""
+        self.ideas = {}
+        self._analyzed_job = None
+        self._analysis = []
+        self.result = self.run_dir = None
+        self._reviewed_plan = False
+        widgets = (self.job, self.brief, self.keywords, self.idea_topic, self.policy)
+        blocked = [widget.blockSignals(True) for widget in widgets]
+        try:
+            for widget in (self.job, self.brief, self.keywords, self.idea_topic,
+                           self.analysis_notes, self.review_notes):
+                widget.clear()
+            self.steps.setCurrentIndex(0)
+            self.left.setCurrentIndex(0)
+            self.right.setCurrentIndex(0)
+            self.right.setTabText(0, "Source resume")
+            self.review_button.hide()
+            self.edit_bullets_button.hide()
+            self.export_button.setEnabled(False)
+            self.cover_button.setEnabled(False)
+            self._show_profile()
+            self._restore()
+            self._show_settings()
+        finally:
+            for widget, was_blocked in zip(widgets, blocked):
+                widget.blockSignals(was_blocked)
+        self._dirty = False
+        self.application_details_button.setVisible(not self._jobpilot_role_workspace())
+        self._show_analyze_button()
+        self._refresh_cover_status()
+        self.setWindowTitle(
+            f"ResumeForge — {self.job_title} at {self.job_company}"
+            if self.job_title and self.job_company else "ResumeForge"
+        )
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if not self.status.text().startswith("Could not restore"):
+            self.status.setText(f"Opened {self.job_title} at {self.job_company}.")
+        return True
+
     def _start(self, message, work, success):
         if self.worker is not None:
             return
@@ -785,13 +869,27 @@ class MainWindow(QMainWindow):
         if (not self.job_company or not self.job_title) and not self.edit_application_details():
             return
         try:
-            destination = self._resume_destination()
+            jobpilot_copy = self._resume_destination()
+            jobpilot_copy.parent.mkdir(parents=True, exist_ok=True)
+            selected, _ = QFileDialog.getSaveFileName(
+                self, "Save checked resume PDF", str(jobpilot_copy), "PDF files (*.pdf)"
+            )
+            if not selected:
+                return
+            destination = Path(selected)
+            if not destination.suffix:
+                destination = destination.with_suffix(".pdf")
+            if destination.suffix.lower() != ".pdf":
+                raise ValueError("Choose a PDF filename.")
             export_checked(self.run_dir, destination)
+            if destination != jobpilot_copy:
+                export_checked(self.run_dir, jobpilot_copy)
         except (ValueError, OSError, KeyError) as exc:
             self.status.setText(f"Could not save the checked PDF: {exc}")
         else:
-            self.save_workspace()
-            self.status.setText(f"Saved {destination.name}.")
+            if not self.save_workspace():
+                return
+            self.status.setText(f"Saved checked PDF to {destination}.")
             self._refresh_cover_status()
 
     def create_cover_letter(self):

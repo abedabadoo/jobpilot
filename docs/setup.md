@@ -53,7 +53,9 @@ Choose **ResumeForge profile** in JobPilot and save your source profile first. R
 
 ResumeForge analyzes the complete posting, ranks its requirements, writes the tailored content, and performs the measured PDF checks. When the status says **Checked PDF ready**, the ResumeForge PDF appears with Open and Download controls. ResumeForge is the only document generator; JobPilot does not keep a second resume or Word export.
 
-Reopening the same posting keeps edits in its role workspace. If the posting changes, JobPilot opens a fresh workspace. Your main ResumeForge workspace remains intact. The editor starts on demand and closes independently, so Qt and the writing model do not remain resident while JobPilot is only monitoring jobs.
+Reopening the same posting keeps edits in its role workspace. Selecting another posting switches the open ResumeForge editor to that role after saving the current workspace. Each role retains its own draft and checked output. Your main ResumeForge workspace remains intact. The editor starts on demand and closes independently, so Qt and the writing model do not remain resident while JobPilot is only monitoring jobs.
+
+**Save checked resume…** opens a Save As dialog, starting in the role's JobPilot document folder. Choose any PDF filename and location. ResumeForge also keeps `Alnajjar_Resume.pdf` in the role's JobPilot folder so **Sync ResumeForge PDFs** and optional cover letters can find the checked resume. Cancelling the dialog does not export a file.
 
 Closing the desktop window hides it to the tray. **Quit dashboard** leaves the worker running. **Stop worker** stops background work without deleting the queue. Windows sign-in startup is available after installation, through Preferences. The installed recovery task checks every five minutes and at sign-in, and starts services only when the saved startup setting is enabled. Automatic submission and remote access remain disabled in assistant mode, even when older saved preferences enabled them.
 

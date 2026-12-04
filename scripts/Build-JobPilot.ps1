@@ -27,6 +27,7 @@ $arguments = @('-m','PyInstaller','--noconfirm','--clean','--onedir','--windowed
     '--exclude-module','resumeforge.server','--exclude-module','resumeforge.cli',
     '--exclude-module','resumeforge.mac_updates','--exclude-module','resumeforge.windows_updates',
     '--hidden-import','PySide6.QtCore','--hidden-import','PySide6.QtGui','--hidden-import','PySide6.QtWidgets',
+    '--hidden-import','PySide6.QtNetwork',
     '--hidden-import','pystray._win32','--icon',(Join-Path $SourceRoot 'assets\jobpilot.ico'),(Join-Path $SourceRoot 'launcher.py'))
 & $BuildPython @arguments
 if ($LASTEXITCODE -ne 0) { throw "Executable build failed with exit code $LASTEXITCODE" }

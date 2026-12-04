@@ -59,6 +59,7 @@ def build_command(source: Path, output: Path, work: Path) -> list[str]:
         "PySide6.QtCore",
         "PySide6.QtGui",
         "PySide6.QtWidgets",
+        "PySide6.QtNetwork",
     ):
         command.extend(["--hidden-import", module])
     # The combined Intel app is an assist workflow. Chrome autofill replaces

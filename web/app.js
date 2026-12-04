@@ -1680,7 +1680,7 @@
       el(
         'p',
         'modal-note',
-        'Roles at 80% fit build automatically. Use Sync after editing a checked resume.',
+        'Roles at 80% fit build automatically. Open any role in the same ResumeForge window. Save checked resume lets you choose a PDF location and keeps a JobPilot copy.',
       ),
     );
     const forgeControls = el('div', 'detail-links'),
