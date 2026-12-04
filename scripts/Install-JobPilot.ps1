@@ -100,7 +100,7 @@ $probeDir = Join-Path $DataRoot 'setup'
 New-Item -ItemType Directory -Path $probeDir -Force | Out-Null
 $probeReport = Join-Path $probeDir ('desktop-runtime-' + [guid]::NewGuid() + '.json')
 $probe = Start-Process -FilePath (Join-Path $BuildRoot 'JobPilot.exe') `
-    -ArgumentList @('--verify-windows-runtime', '--report', ('"' + $probeReport + '"')) -PassThru
+    -ArgumentList @('--verify-windows-runtime', '--report', ('"' + $probeReport + '"')) -WindowStyle Hidden -PassThru
 try {
     if (-not $probe.WaitForExit(30000)) {
         Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue

@@ -78,6 +78,39 @@ def passing_prose(context, tmp_path):
     pytest.fail("Test wording could not fit the fixed template")
 
 
+def test_substantial_letter_fits_without_filling_bottom_margin(context, tmp_path):
+    paragraphs = [
+        "I am applying for the Platform Engineer role at Signal Orchard because the work centers on reliable releases and clear ownership. I would bring experience documenting changes and helping teams understand what a deployment needs before it reaches production.",
+        "At Procter & Gamble, I worked on cloud security controls and the evidence used to review them. That experience taught me to make technical changes traceable, check their effect, and leave a clear record for the next person responsible for the system.",
+        "At Cloverleaf, I supported monitoring and triage workflows that gave engineers more useful context about findings. I would apply that habit to release alerts, making sure a responder can see what changed, where to look, and who owns the next decision.",
+        "I would start by learning how this team tests and rolls back a change, then identify where the current process leaves operators guessing. A small, repeatable check can help developers move quickly while keeping a clear path to investigate a failed release.",
+        "I would welcome a conversation about the team's release priorities and how I could contribute to them.",
+    ]
+    text = letters._merge_text(
+        context,
+        letters.LetterProse(paragraphs=paragraphs, source_number=0),
+        {"sources": [], "hiring_manager": None},
+    )
+    report = letters._typeset(context, text, tmp_path / "letter.pdf")
+    assert report["geometry_passed"]
+    assert report["ink_bottom_gap_pt"] > letters._LETTER_BOTTOM_TOLERANCE
+    assert report["full_page_passed"]
+
+
+def test_one_sentence_letter_still_needs_more_content(context, tmp_path):
+    text = letters._merge_text(
+        context,
+        letters.LetterProse.model_construct(
+            paragraphs=["I am applying for this role.", "I have relevant experience.", "Thank you."],
+            source_number=0,
+        ),
+        {"sources": [], "hiring_manager": None},
+    )
+    report = letters._typeset(context, text, tmp_path / "short.pdf")
+    assert report["geometry_passed"]
+    assert not report["full_page_passed"]
+
+
 @pytest.mark.parametrize(
     ("title", "posting"),
     [
