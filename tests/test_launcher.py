@@ -379,3 +379,35 @@ def test_windows_runtime_probe_reports_clr_failure(tmp_path, monkeypatch):
     )
     assert launcher.main() == 1
     assert "Python.Runtime.Loader.Initialize" in json.loads(report.read_text())["error"]
+
+
+def test_resumeforge_runtime_probe_initializes_qt_without_user_data(tmp_path, monkeypatch):
+    import sys
+    from types import ModuleType
+
+    launcher = launcher_module()
+    report = tmp_path / "resumeforge-runtime.json"
+    calls = []
+
+    class Application:
+        @staticmethod
+        def instance():
+            return None
+
+        def __init__(self, args):
+            calls.append(args)
+
+        def quit(self):
+            calls.append("quit")
+
+    widgets = ModuleType("PySide6.QtWidgets")
+    widgets.QApplication = Application
+    monkeypatch.setitem(sys.modules, "PySide6.QtWidgets", widgets)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        sys, "argv", ["JobPilot", "--verify-resumeforge-runtime", "--report", str(report)]
+    )
+    monkeypatch.setattr(launcher, "app_paths", lambda: pytest.fail("user data accessed"))
+    assert launcher.main() == 0
+    assert json.loads(report.read_text())["ok"] is True
+    assert calls == [[], "quit"]

@@ -101,7 +101,11 @@ def test_one_sentence_letter_still_needs_more_content(context, tmp_path):
     text = letters._merge_text(
         context,
         letters.LetterProse.model_construct(
-            paragraphs=["I am applying for this role.", "I have relevant experience.", "Thank you."],
+            paragraphs=[
+                "I am applying for this role.",
+                "I have relevant experience.",
+                "Thank you.",
+            ],
             source_number=0,
         ),
         {"sources": [], "hiring_manager": None},
