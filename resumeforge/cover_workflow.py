@@ -34,6 +34,7 @@ LETTER_NAME = "Alnajjar_CoverLetter.pdf"
 _PDF_LIMIT = 15 * 1024 * 1024
 _TEXT_LIMIT = 12000
 _LETTER_BOTTOM_TOLERANCE = 39.6  # Three lines of the default resume body type.
+_MIN_LETTER_WORDS = 170
 _NUMBERS = re.compile(r"(?<!\w)\d[\d,]*(?:\.\d+)?\s*[%+x×]?(?!\w)", re.I)
 _GENERIC = re.compile(r"\b(thrilled to apply|esteemed organization|perfect candidate|leverage my skills|"
                       r"dynamic team|track record of excellence|seamlessly aligns|uniquely qualified)\b", re.I)
@@ -233,15 +234,10 @@ def _typeset(context, text, path):
         return {"geometry_passed": False, "full_page_passed": False, "bottom_gap_pt": gap,
                 "issues": [f"The letter exceeds the available page by {-gap:.1f} pt. Shorten its wording."]}
     report = typesetter.render(selection, path, title="Cover Letter")
-    report["full_page_passed"] = report["geometry_passed"] and report["ink_bottom_gap_pt"] <= _LETTER_BOTTOM_TOLERANCE
-    report["target_bottom_gap_pt"] = _LETTER_BOTTOM_TOLERANCE
+    report["word_count"] = len(re.findall(r"\b[\w'-]+\b", text))
+    report["full_page_passed"] = report["geometry_passed"] and report["word_count"] >= _MIN_LETTER_WORDS
     if report["geometry_passed"] and not report["full_page_passed"]:
-        leading = typesetter.t.leading
-        extra_lines = math.ceil((report["ink_bottom_gap_pt"] - leading) / leading)
-        report["issues"].append(
-            f"The signature ends {report['ink_bottom_gap_pt']:.1f} pt above the bottom margin. "
-            f"Add about {extra_lines} wrapped body lines of relevant detail."
-        )
+        report["issues"].append("Add more relevant detail to make this a substantive cover letter.")
     if report["geometry_passed"]:
         # Check rendered body text as well as glyph bounds. A bad character or
         # an omitted line must not make a draft look successfully complete.
@@ -530,6 +526,7 @@ class LetterWorkspace:
         contribution = next((prose for score, prose in related if score >= 2), "")
         paragraphs = []
         included = []
+        best_text = None
         for sentence, (_, employer) in sorted(ranked.items(), key=lambda item: -item[1][0]):
             terms = _words(sentence)
             if any((shared := len(terms & prior)) >= 7 and shared >= .55 * min(len(terms), len(prior))
@@ -542,9 +539,6 @@ class LetterWorkspace:
             if not sentence.endswith((".", "!", "?")):
                 sentence += "."
             paragraphs.append((employer, sentence))
-            if len(paragraphs) < 3:
-                included.append(terms)
-                continue
             body = [opening]
             for i in range(0, len(paragraphs), 2):
                 body.append(" ".join(text for _, text in paragraphs[i:i+2]))
@@ -557,12 +551,16 @@ class LetterWorkspace:
                     continue
                 fits = True
                 if _typeset(self, text, path)["full_page_passed"]:
-                    return text
+                    best_text = text
+                    break
             if not fits:
                 paragraphs.pop()
                 continue
             included.append(terms)
-        raise ValueError("The checked resume has too little distinct experience to fill a one-page cover letter.")
+        if best_text is not None:
+            _typeset(self, best_text, path)
+            return best_text
+        raise ValueError("The checked resume needs more relevant detail for a substantive cover letter.")
 
     def generate(self, expected_revision, *, confirmed=False, instructions="", company_url="", progress=None):
         revision, previous = self.check_generation(expected_revision, confirmed, instructions)

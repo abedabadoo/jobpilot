@@ -438,8 +438,29 @@ def main() -> int:
         action="store_true",
         help="Initialize the packaged Windows WebView2 backend without opening user data",
     )
+    parser.add_argument(
+        "--verify-resumeforge-runtime",
+        action="store_true",
+        help="Initialize the packaged ResumeForge Qt backend without opening user data",
+    )
     parser.add_argument("--report", type=Path, help="Save command results as JSON")
     args = parser.parse_args()
+    if args.verify_resumeforge_runtime:
+        if args.report is None:
+            parser.error("--verify-resumeforge-runtime requires --report")
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if sys.platform != "win32":
+                raise RuntimeError("The ResumeForge runtime diagnostic requires Windows")
+            from PySide6.QtWidgets import QApplication
+
+            app = QApplication.instance() or QApplication([])
+            app.quit()
+            result = {"ok": True, "backend": "QtWidgets"}
+        except Exception as error:
+            result = {"ok": False, "error": str(error)}
+        args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        return 0 if result["ok"] else 1
     if args.verify_windows_runtime:
         if args.report is None:
             parser.error("--verify-windows-runtime requires --report")
