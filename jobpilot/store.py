@@ -11,6 +11,7 @@ from .core import (
     TZ,
     adjusted_fit,
     canonical_url,
+    effective_posting_date,
     experience_priority,
     freshness,
     parse_date,
@@ -274,7 +275,10 @@ class Store:
         base = p.get("qualification_fit")
         if type(base) is int and 0 <= base <= 100:
             p.update(adjusted_fit(p, base))
-        p["bucket"] = freshness(p.get("posted_at"))
+        date, basis = effective_posting_date(p)
+        p["effective_posted_at"] = date.isoformat() if date else None
+        p["posting_date_estimated"] = basis == "estimated"
+        p["bucket"] = freshness(date)
         p["bucket_label"] = BUCKET_LABELS[p["bucket"]]
         p["priority_tier"] = experience_priority(p)
         return p
@@ -441,7 +445,7 @@ class Store:
         with self.lock, self.connect() as c:
             for job_id, raw in c.execute("SELECT id,payload FROM jobs"):
                 payload = json.loads(raw)
-                posted = parse_date(payload.get("posted_at"))
+                posted, _ = effective_posting_date(payload, now)
                 if posted is None:
                     unknown += 1
                 elif posted <= cutoff and posted <= now:
@@ -476,7 +480,7 @@ class Store:
                 if not row:
                     continue
                 payload = json.loads(row[1])
-                posted = parse_date(payload.get("posted_at"))
+                posted, _ = effective_posting_date(payload, now)
                 if (
                     posted is None
                     or posted > cutoff

@@ -281,12 +281,12 @@ def test_saved_fit_decays_without_search_and_preserves_first_discovery(monitor_a
     row = service.store.add_job(
         posting("undated-decay", posted_at=None, created_at=first, qualification_fit=100, fit=100)
     )
-    assert row["fit"] == 85
-    assert row["fit_recency_basis"] == "first_discovered"
+    assert row["fit"] == 80
+    assert row["fit_recency_basis"] == "estimated"
     assert row["posted_at"] is None
     refreshed = service.store.add_job(posting("undated-decay", posted_at=None))
     assert refreshed["created_at"] == first
-    assert refreshed["fit"] == 85
+    assert refreshed["fit"] == 80
     verified = service.store.add_job(posting("undated-decay", posted_at=now.isoformat()))
     assert verified["fit"] == 100
     assert verified["fit_recency_basis"] == "posted"

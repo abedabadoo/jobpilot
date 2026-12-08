@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
@@ -38,6 +38,18 @@ def freshness(value, now=None):
     return 4
 
 
+def effective_posting_date(job, now=None):
+    """Return the actual posting date or discovery minus 84 hours, with provenance."""
+    now = now or datetime.now(timezone.utc)
+    posted = parse_date(job.get("posted_at"))
+    if posted is not None:
+        return (posted, "posted") if posted <= now else (None, "unknown")
+    discovered = parse_date(job.get("created_at"))
+    if discovered is not None and discovered <= now:
+        return discovered.astimezone(timezone.utc) - timedelta(hours=84), "estimated"
+    return None, "unknown"
+
+
 def canonical_url(value):
     parts = urlsplit(str(value).strip())
     host = (parts.hostname or "").lower().removeprefix("www.")
@@ -64,11 +76,11 @@ def canonical_url(value):
 
 
 def rank_key(job):
-    date = parse_date(job.get("posted_at"))
+    date, _ = effective_posting_date(job)
     priority = job.get("priority_tier")
     return (
         priority if priority in (0, 1) else experience_priority(job),
-        freshness(job.get("posted_at")),
+        freshness(date),
         -float(job.get("fit", 0)),
         -(date.timestamp() if date else 0),
         job.get("id", 0),
@@ -143,7 +155,7 @@ def experience_priority(job):
     )
     return (
         0
-        if freshness(job.get("posted_at")) <= 2
+        if freshness(effective_posting_date(job)[0]) <= 2
         and not senior
         and (required is None or required <= 4)
         else 1
@@ -250,22 +262,18 @@ def qualification_score(job, profile, settings):
 
 # Percent multipliers in the same order as the five known-date buckets.
 POSTED_MULTIPLIERS = (100, 98, 95, 90, 80)
-UNKNOWN_MULTIPLIERS = (95, 93, 90, 85, 80)
 
 
 def fit_recency(job, now=None):
-    """Return a percentage multiplier and the evidence used, not a guessed date."""
+    """Apply the same age multipliers to actual and explicitly estimated dates."""
     now = now or datetime.now(timezone.utc)
-    bucket = freshness(job.get("posted_at"), now)
-    if bucket < 5:
-        return POSTED_MULTIPLIERS[bucket], "posted"
-    discovered = freshness(job.get("created_at"), now)
-    if discovered == 5:
-        # New unsaved rows start at 95%; missing saved history uses the floor.
-        if not job.get("id") and not job.get("created_at"):
-            return 95, "first_discovered"
-        return 80, "unknown"
-    return UNKNOWN_MULTIPLIERS[discovered], "first_discovered"
+    date, basis = effective_posting_date(job, now)
+    if date is not None:
+        return POSTED_MULTIPLIERS[freshness(date, now)], basis
+    if not job.get("id") and not job.get("created_at") and not parse_date(job.get("posted_at")):
+        # Unsaved candidates are scored as if discovered now.
+        return POSTED_MULTIPLIERS[3], "estimated"
+    return 80, "unknown"
 
 
 def adjusted_fit(job, base, now=None):

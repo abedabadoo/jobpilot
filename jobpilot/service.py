@@ -1694,7 +1694,15 @@ def preview_old_jobs():
             "cutoff": cutoff,
             "deadline": now + 300,
         }
-    fields = ["id", "title", "company", "posted_at", "status"]
+    fields = [
+        "id",
+        "title",
+        "company",
+        "posted_at",
+        "effective_posted_at",
+        "posting_date_estimated",
+        "status",
+    ]
     return {
         "jobs": [{key: job.get(key) for key in fields} for job in preview["jobs"]],
         "count": len(preview["jobs"]),
@@ -1729,7 +1737,7 @@ def delete_old_jobs(body: dict):
         result = store.delete_old_jobs(preview["cutoff"], preview["ids"])
         del cleanup_previews[token]
     store.event(
-        f"Permanently removed {result['deleted_count']} jobs posted at least seven days ago; {result['skipped_count']} changed or protected records retained."
+        f"Permanently removed {result['deleted_count']} jobs at least seven days old (actual or estimated posting date); {result['skipped_count']} changed or protected records retained."
     )
     return {"ok": True, **result}
 

@@ -13,6 +13,7 @@ def cleanup_api(tmp_path, monkeypatch):
     import jobpilot.service as service
 
     monkeypatch.setattr(service, "_cleanup_now", lambda: NOW, raising=False)
+    monkeypatch.setattr(service.store, "now", lambda: NOW.isoformat())
     headers = {"X-JobPilot-Token": client.get("/api/session").json()["token"]}
     return service, client, headers
 
@@ -48,7 +49,7 @@ def test_preview_is_read_only_inclusive_and_keeps_unknown_and_active(cleanup_api
     result = preview(client)
     assert result["count"] == 2
     assert {job["id"] for job in result["jobs"]} == {old["id"], boundary["id"]}
-    assert result["protected_count"] == 2 and result["unknown_date_count"] == 2
+    assert result["protected_count"] == 2 and result["unknown_date_count"] == 1
     assert result["cutoff"] == (NOW - timedelta(days=7)).isoformat()
     assert len(service.store.jobs()) == 8
 
@@ -178,3 +179,21 @@ def test_rediscovery_and_import_do_not_recreate_permanently_deleted_job(cleanup_
     assert result.status_code == 200
     assert result.json()["jobs"] == [] and result.json()["ignored"] == 1
     assert service.store.jobs() == []
+
+
+def test_cleanup_preview_exposes_estimated_date_and_preserves_actual_date(cleanup_api):
+    service, client, headers = cleanup_api
+    old = add(service, "estimate", created_at=(NOW - timedelta(hours=84)).isoformat())
+    recent = add(service, "new-estimate")
+    result = preview(client)
+    assert result["count"] == 1
+    job = result["jobs"][0]
+    assert job["id"] == old["id"]
+    assert job["posted_at"] is None
+    assert job["posting_date_estimated"]
+    assert job["effective_posted_at"] == result["cutoff"]
+    response = client.post(
+        "/api/jobs/cleanup", headers=headers, json={"token": result["token"], "confirm": True}
+    )
+    assert response.json()["deleted_count"] == 1
+    assert service.store.get_job(recent["id"])

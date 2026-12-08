@@ -234,7 +234,7 @@
       );
       if (index >= 0) return index;
     }
-    const date = new Date(job.posted_at || 'invalid');
+    const date = new Date(job.effective_posted_at || job.posted_at || 'invalid');
     const age = Date.now() - date.getTime();
     if (!Number.isFinite(age) || age < 0) return 5;
     const day = new Intl.DateTimeFormat('en-US', {
@@ -260,7 +260,8 @@
       (Number(a.priority_tier) || 0) - (Number(b.priority_tier) || 0) ||
       bucket(a) - bucket(b) ||
       (fitNumber(b) || 0) - (fitNumber(a) || 0) ||
-      (Date.parse(b.posted_at) || 0) - (Date.parse(a.posted_at) || 0)
+      (Date.parse(b.effective_posted_at || b.posted_at) || 0) -
+        (Date.parse(a.effective_posted_at || a.posted_at) || 0)
     );
   }
   function sortedJobs(jobs) {
@@ -283,7 +284,7 @@
         key === 'fit'
           ? fitNumber
           : (job) => {
-              const date = Date.parse(job.posted_at);
+              const date = Date.parse(job.effective_posted_at || job.posted_at);
               return date > Date.now() ? NaN : date;
             };
       const first = value(a);
@@ -635,6 +636,10 @@
         ? prettyDate(job.applied_at || job.confirmed_at || job.created_at)
         : job.bucket_label || labels[bucket(job)],
     );
+    if (!applied && job.posting_date_estimated) {
+      fresh.append(el('div', 'job-sub', 'Estimated'));
+      fresh.title = `Estimated posting date: ${prettyDate(job.effective_posted_at, true)} (84 hours before first discovery)`;
+    }
     const fit = el('td'),
       score = fitNumber(job),
       fitContent = el('div', 'fit-cell');
@@ -647,9 +652,11 @@
       const basis =
         job.fit_recency_basis === 'posted'
           ? 'verified posting date'
-          : job.fit_recency_basis === 'first_discovered'
-            ? 'date unknown; time since first discovery'
-            : 'date and discovery history unknown';
+          : job.fit_recency_basis === 'estimated'
+            ? 'date unknown; estimated 84 hours before first discovery'
+            : job.fit_recency_basis === 'first_discovered'
+              ? 'date unknown; time since first discovery'
+              : 'date and discovery history unknown';
       fitContent.title = `Qualification: ${job.qualification_fit}% × ${job.fit_recency_multiplier}% recency (${basis}) = ${score}% Fit`;
       fitContent.setAttribute('aria-label', fitContent.title);
     }
@@ -1318,14 +1325,14 @@
       );
       const cutoff = el('div', 'cleanup-cutoff-row');
       cutoff.append(
-        el('span', '', `Posting date on or before ${prettyDate(preview.cutoff, true)}`),
+        el('span', '', `Actual or estimated posting date on or before ${prettyDate(preview.cutoff, true)}`),
         el('code', 'cleanup-cutoff', preview.cutoff),
       );
       content.append(cutoff);
       const kept = el(
         'p',
         'modal-note cleanup-kept',
-        `${number(preview.protected_count || 0)} protected jobs kept · ${number(preview.unknown_date_count || 0)} jobs with unknown posting dates kept. Jobs with future posting dates are also kept.`,
+        `${number(preview.protected_count || 0)} protected jobs kept · ${number(preview.unknown_date_count || 0)} jobs without a usable actual or estimated date kept. Unknown posting dates use first discovery minus 84 hours.`,
       );
       content.append(kept);
       const warning = el(
@@ -1342,7 +1349,11 @@
           item.append(
             el('strong', '', text(job.title, 'Untitled opportunity')),
             el('span', '', `${text(job.company, 'Unknown company')} · ${statusLabel(job)}`),
-            el('time', '', `Posted ${prettyDate(job.posted_at, true)}`),
+            el(
+              'time',
+              '',
+              `${job.posting_date_estimated ? 'Estimated posting' : 'Posted'} ${prettyDate(job.effective_posted_at || job.posted_at, true)}`,
+            ),
           );
           list.append(item);
         });

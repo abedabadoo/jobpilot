@@ -43,17 +43,17 @@ def test_cleanup_cutoff_is_inclusive_and_compares_actual_instants(store):
     assert store.get_job(after["id"]) is not None
 
 
-def test_unknown_malformed_and_future_dates_are_kept_even_for_future_cutoff(store):
+def test_missing_discovery_and_future_dates_are_kept_even_for_future_cutoff(store):
     kept = [
-        add(store, "unknown", None),
-        add(store, "empty", ""),
-        add(store, "malformed", "not-a-date"),
-        add(store, "object", {"invalid": True}),
+        add(store, "unknown", None, created_at=None),
+        add(store, "empty", "", created_at=None),
+        add(store, "malformed", "not-a-date", created_at=None),
+        add(store, "object", {"invalid": True}, created_at=None),
         add(store, "future", (NOW + timedelta(days=1)).isoformat()),
     ]
     preview = store.cleanup_preview(NOW + timedelta(days=10))
     assert preview["jobs"] == []
-    assert preview["unknown_date_count"] == 4
+    assert preview["unknown_date_count"] == 5
     result = store.delete_old_jobs(NOW + timedelta(days=10), [job["id"] for job in kept])
     assert result == {"deleted_count": 0, "deleted_ids": [], "skipped_count": 5}
     assert len(store.jobs()) == 5
@@ -219,3 +219,35 @@ def test_cleanup_requires_an_aware_datetime_cutoff(store, cutoff):
     with pytest.raises(ValueError, match="timezone-aware"):
         store.delete_old_jobs(cutoff, [job["id"]])
     assert store.get_job(job["id"]) is not None
+
+
+def test_estimated_dates_expire_after_84_hours_and_rediscovery_does_not_reset(store):
+    boundary = NOW - timedelta(hours=84)
+    old = add(store, "estimated-old", None, created_at=boundary.isoformat())
+    recent = add(
+        store, "estimated-recent", None, created_at=(boundary + timedelta(seconds=1)).isoformat()
+    )
+    active = add(store, "estimated-active", None, created_at=boundary.isoformat(), status="applying")
+    refreshed = add(store, "estimated-old", None)
+    assert refreshed["created_at"] == boundary.isoformat()
+    assert refreshed["posted_at"] is None
+    preview = store.cleanup_preview(CUTOFF)
+    assert [job["id"] for job in preview["jobs"]] == [old["id"]]
+    assert preview["protected_count"] == 1
+    assert preview["jobs"][0]["posting_date_estimated"]
+    assert preview["jobs"][0]["effective_posted_at"] == CUTOFF.isoformat()
+    result = store.delete_old_jobs(CUTOFF, [old["id"], recent["id"], active["id"]])
+    assert result["deleted_ids"] == [old["id"]]
+    assert result["skipped_count"] == 2
+    assert add(store, "estimated-old", None) is None
+    assert store.get_job(recent["id"])
+    assert store.get_job(active["id"])
+
+
+def test_verified_date_replaces_estimate_before_cleanup_confirmation(store):
+    old = add(store, "repair-date", None, created_at=(NOW - timedelta(days=5)).isoformat())
+    assert [job["id"] for job in store.cleanup_preview(CUTOFF)["jobs"]] == [old["id"]]
+    repaired = add(store, "repair-date", NOW.isoformat())
+    assert repaired["posted_at"] == NOW.isoformat()
+    assert not repaired["posting_date_estimated"]
+    assert store.delete_old_jobs(CUTOFF, [old["id"]])["deleted_count"] == 0

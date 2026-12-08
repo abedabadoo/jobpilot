@@ -6,6 +6,7 @@ from jobpilot.core import (
     adjusted_fit,
     canonical_url,
     eligibility,
+    effective_posting_date,
     freshness,
     score_job,
     validate_selection,
@@ -59,7 +60,7 @@ def test_location_preferences_do_not_apply_worldwide():
 
 @pytest.mark.parametrize(
     "age, posted_multiplier, unknown_multiplier",
-    [(0, 100, 95), (1, 98, 93), (3, 95, 90), (7, 90, 85), (8, 80, 80)],
+    [(0, 100, 90), (1, 98, 90), (3, 95, 90), (7, 90, 80), (8, 80, 80)],
 )
 def test_fit_recency_uses_posting_or_original_discovery(age, posted_multiplier, unknown_multiplier):
     now = datetime(2026, 10, 12, 16, tzinfo=timezone.utc)
@@ -68,7 +69,7 @@ def test_fit_recency_uses_posting_or_original_discovery(age, posted_multiplier, 
     unknown = {"id": 1, "created_at": date, "posted_at": None}
     detail = adjusted_fit(unknown, 100, now)
     assert detail["fit"] == unknown_multiplier
-    assert detail["fit_recency_basis"] == "first_discovered"
+    assert detail["fit_recency_basis"] == "estimated"
     assert unknown["posted_at"] is None
 
 
@@ -81,8 +82,19 @@ def test_fit_recency_does_not_boost_qualifications_or_guess_dates():
     old = {**job, "posted_at": (now - timedelta(days=8)).isoformat()}
     assert score_job(today, profile, conf, now=now) == 75
     assert score_job(old, profile, conf, now=now) == 60
-    assert adjusted_fit(job, 90, now)["fit"] == 86
+    assert adjusted_fit(job, 90, now)["fit"] == 81
     for invalid in ("nonsense", "2026-10-13T16:00:00Z"):
         detail = adjusted_fit({"id": 1, "posted_at": invalid}, 90, now)
         assert detail["fit"] == 72
         assert detail["fit_recency_basis"] == "unknown"
+
+
+def test_estimated_posting_date_is_84_elapsed_hours_before_discovery():
+    now = datetime(2026, 11, 2, 16, tzinfo=timezone.utc)
+    job = {"created_at": "2026-11-02T11:00:00-05:00", "posted_at": None}
+    date, basis = effective_posting_date(job, now)
+    assert date == now - timedelta(hours=84)
+    assert basis == "estimated"
+    assert job["posted_at"] is None
+    job["posted_at"] = now.isoformat()
+    assert effective_posting_date(job, now) == (now, "posted")
