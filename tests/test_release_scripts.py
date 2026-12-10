@@ -20,6 +20,7 @@ $output = Join-Path $dist 'JobPilot'
 New-Item -ItemType Directory -Path (Join-Path $output '_internal') -Force | Out-Null
 Set-Content -LiteralPath (Join-Path $output 'JobPilot.exe') -Value 'build fixture'
 Set-Content -LiteralPath (Join-Path $output '_internal/runtime.txt') -Value 'runtime fixture'
+Set-Content -LiteralPath (Join-Path $output '_internal/icuuc.dll') -Value 'shadowing ICU fixture'
 exit 0
 """,
         encoding="utf-8",
@@ -47,6 +48,9 @@ exit 0
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "build" / "desktop-dist" / "JobPilot" / "JobPilot.exe").is_file()
+    assert not (
+        tmp_path / "build" / "desktop-dist" / "JobPilot" / "_internal" / "icuuc.dll"
+    ).exists()
     assert not (source / "JobPilot.exe").exists()
     assert not (source / "_internal").exists()
 

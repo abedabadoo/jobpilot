@@ -98,25 +98,30 @@ if (-not (Test-Path -LiteralPath $webviewRoot)) {
 # native runtime cannot initialize. This does not start the worker.
 $probeDir = Join-Path $DataRoot 'setup'
 New-Item -ItemType Directory -Path $probeDir -Force | Out-Null
-$probeReport = Join-Path $probeDir ('desktop-runtime-' + [guid]::NewGuid() + '.json')
-$probe = Start-Process -FilePath (Join-Path $BuildRoot 'JobPilot.exe') `
-    -ArgumentList @('--verify-windows-runtime', '--report', ('"' + $probeReport + '"')) -PassThru
-try {
-    if (-not $probe.WaitForExit(30000)) {
-        Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue
-        throw 'Windows desktop runtime verification timed out. Existing app files are intact.'
+function Assert-PackagedRuntime([string]$Mode, [string]$Label, [string]$ExpectedField,
+                                [string]$ExpectedValue) {
+    $probeReport = Join-Path $probeDir ('desktop-runtime-' + [guid]::NewGuid() + '.json')
+    $probe = Start-Process -FilePath (Join-Path $BuildRoot 'JobPilot.exe') `
+        -ArgumentList @($Mode, '--report', ('"' + $probeReport + '"')) -WindowStyle Hidden -PassThru
+    try {
+        if (-not $probe.WaitForExit(30000)) {
+            Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue
+            throw "$Label verification timed out. Existing app files are intact."
+        }
+        if ($probe.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $probeReport)) {
+            $detail = if (Test-Path -LiteralPath $probeReport) { Get-Content -LiteralPath $probeReport -Raw } else { 'No report' }
+            throw "$Label verification failed. Existing app files are intact. $detail"
+        }
+        $probeResult = Get-Content -LiteralPath $probeReport -Raw | ConvertFrom-Json
+        if (-not $probeResult.ok -or $probeResult.$ExpectedField -ne $ExpectedValue) {
+            throw "$Label did not initialize. Existing app files are intact."
+        }
+    } finally {
+        Remove-Item -LiteralPath $probeReport -ErrorAction SilentlyContinue
     }
-    if ($probe.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $probeReport)) {
-        $detail = if (Test-Path -LiteralPath $probeReport) { Get-Content -LiteralPath $probeReport -Raw } else { 'No report' }
-        throw "Windows desktop runtime verification failed. Existing app files are intact. $detail"
-    }
-    $probeResult = Get-Content -LiteralPath $probeReport -Raw | ConvertFrom-Json
-    if (-not $probeResult.ok -or $probeResult.renderer -ne 'edgechromium') {
-        throw 'Windows desktop runtime did not initialize Edge WebView2. Existing app files are intact.'
-    }
-} finally {
-    Remove-Item -LiteralPath $probeReport -ErrorAction SilentlyContinue
 }
+Assert-PackagedRuntime '--verify-windows-runtime' 'Windows desktop runtime' 'renderer' 'edgechromium'
+Assert-PackagedRuntime '--verify-resumeforge-runtime' 'ResumeForge Qt runtime' 'backend' 'QtWidgets'
 
 $desktop = Join-Path $InstallRoot 'JobPilot.exe'
 if (Test-Path -LiteralPath $desktop) {

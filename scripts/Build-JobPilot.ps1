@@ -27,8 +27,21 @@ $arguments = @('-m','PyInstaller','--noconfirm','--clean','--onedir','--windowed
     '--exclude-module','resumeforge.server','--exclude-module','resumeforge.cli',
     '--exclude-module','resumeforge.mac_updates','--exclude-module','resumeforge.windows_updates',
     '--hidden-import','PySide6.QtCore','--hidden-import','PySide6.QtGui','--hidden-import','PySide6.QtWidgets',
+    '--hidden-import','PySide6.QtNetwork',
     '--hidden-import','pystray._win32','--icon',(Join-Path $SourceRoot 'assets\jobpilot.ico'),(Join-Path $SourceRoot 'launcher.py'))
 & $BuildPython @arguments
 if ($LASTEXITCODE -ne 0) { throw "Executable build failed with exit code $LASTEXITCODE" }
 $built = Join-Path $distRoot 'JobPilot'
+# Qt6Core needs the Windows ICU API. PyInstaller can pick up a third-party
+# icuuc.dll from PATH (for example Poppler), which shadows the system DLL.
+$conflictingIcu = Join-Path $built '_internal\icuuc.dll'
+if (Test-Path -LiteralPath $conflictingIcu) {
+    $buildPath = [IO.Path]::GetFullPath($built).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $icuPath = (Resolve-Path -LiteralPath $conflictingIcu).Path
+    if (-not $icuPath.StartsWith($buildPath + [IO.Path]::DirectorySeparatorChar,
+                                  [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Refusing to remove an ICU DLL outside the build output.'
+    }
+    Remove-Item -LiteralPath $conflictingIcu -Force
+}
 Write-Output "Built: $(Join-Path $built 'JobPilot.exe')"
