@@ -1916,12 +1916,7 @@
     .forEach((node) => node.addEventListener('click', () => showImport('email')));
   $('openImport').addEventListener('click', () => showImport());
   $('openManualResume').addEventListener('click', () =>
-    action(
-      $('openManualResume'),
-      '/api/resumeforge/manual/open',
-      {},
-      'Opened a blank ResumeForge draft.',
-    ),
+    action($('openManualResume'), '/api/resumeforge/manual/open', {}, 'ResumeForge opened.'),
   );
   $('cleanupJobs').addEventListener('click', showCleanupPreview);
   ['jobQuery', 'sourceFilter'].forEach((id) =>

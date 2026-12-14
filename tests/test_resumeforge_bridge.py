@@ -305,7 +305,6 @@ def test_old_run_without_report_prompts_retry(tmp_path):
     assert bridge.checked_run(workspace)["status"] == "unknown"
 
 
-
 def test_manual_workspace_is_blank_and_does_not_modify_master(tmp_path):
     source = tmp_path / "master"
     original = master_draft(source)
