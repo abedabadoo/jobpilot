@@ -185,7 +185,10 @@ def prepare_workspace(data_dir: Path, job: dict, *, master_dir: Path | None = No
     draft_path = workspace / "draft.json"
     if draft_path.exists():
         draft = json.loads(draft_path.read_text(encoding="utf-8"))
-        changed = False
+        from resumeforge.profile_repair import repair_saved_draft
+
+        repaired = repair_saved_draft(draft)
+        changed = repaired
         if not draft.get("job_posting_url"):
             draft["job_posting_url"] = _posting_url(job)
             changed = True
@@ -193,7 +196,7 @@ def prepare_workspace(data_dir: Path, job: dict, *, master_dir: Path | None = No
             draft["job_company"] = posting_company(job)
             draft["job_title"] = str(job.get("title") or "")
             changed = True
-        if not draft.get("last_run"):
+        if not repaired and not draft.get("last_run"):
             try:
                 result = checked_run(workspace)
                 if result["status"] in {"needs_content", "needs_review"}:
@@ -214,7 +217,10 @@ def prepare_workspace(data_dir: Path, job: dict, *, master_dir: Path | None = No
         raise FileNotFoundError(
             "Save your profile in ResumeForge before opening a JobPilot opportunity."
         )
+    from resumeforge.profile_repair import repair_saved_draft
+
     master = json.loads(source.read_text(encoding="utf-8"))
+    repair_saved_draft(master)
     profile = master.get("profile")
     settings = master.get("settings")
     if (
@@ -250,7 +256,10 @@ def prepare_manual_workspace(data_dir: Path, *, master_dir: Path | None = None) 
     source = (Path(master_dir) if master_dir is not None else master_workspace()) / "draft.json"
     if not source.is_file():
         raise FileNotFoundError("Save your profile in ResumeForge before creating a manual resume.")
+    from resumeforge.profile_repair import repair_saved_draft
+
     master = json.loads(source.read_text(encoding="utf-8"))
+    repair_saved_draft(master)
     profile = master.get("profile")
     settings = master.get("settings")
     if (

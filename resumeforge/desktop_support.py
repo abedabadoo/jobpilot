@@ -13,6 +13,9 @@ def load_draft(data_dir: Path) -> dict | None:
     draft = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(draft, dict):
         raise ValueError("This saved workspace could not be read as a ResumeForge draft.")
+    from .profile_repair import repair_saved_draft
+    if repair_saved_draft(draft):
+        save_draft(data_dir, draft)
     return draft
 
 

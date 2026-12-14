@@ -40,6 +40,10 @@ def read_local_profile(master_dir: Path) -> dict | None:
     except (OSError, UnicodeError, ValueError):
         return None
 
+    from resumeforge.profile_repair import repair_saved_draft
+
+    if isinstance(draft, dict):
+        repair_saved_draft(draft)
     source = draft.get("profile") if isinstance(draft, dict) else None
     if not isinstance(source, dict):
         return None
@@ -151,13 +155,35 @@ def read_local_profile(master_dir: Path) -> dict | None:
 
 
 def adopt_local_profile(store, master_dir: Path, score_job, settings: dict) -> bool:
-    """Replace only the sample profile and rescore unfinalized saved jobs."""
+    """Initialize the sample or repair missing owner employment, then rescore."""
     current = store.get("profile", {})
-    if not isinstance(current, dict) or current.get("sample_profile") is not True:
+    if not isinstance(current, dict):
         return False
     candidate = read_local_profile(master_dir)
     if candidate is None:
         return False
+    if current.get("sample_profile") is not True:
+        # Add missing WhiteDog experience for the same local applicant without
+        # replacing their custom JobPilot facts, contact data or preferences.
+        if (
+            not current.get("email")
+            or str(current["email"]).casefold() != candidate["email"].casefold()
+            or current.get("name", "").casefold() != candidate["name"].casefold()
+            or not isinstance(current.get("experience"), list)
+        ):
+            return False
+
+        def is_whitedog(role):
+            return isinstance(role, dict) and "whitedog" in re.sub(
+                r"[^a-z0-9]", "", str(role.get("company", "")).casefold()
+            )
+
+        if any(is_whitedog(role) for role in current["experience"]):
+            return False
+        additions = [role for role in candidate["experience"] if is_whitedog(role)]
+        if not additions:
+            return False
+        candidate = {**current, "experience": [*additions, *current["experience"]]}
 
     # Commit the profile LAST: interrupted rescoring can then retry safely.
     threshold = settings.get("min_fit", 40)

@@ -388,7 +388,10 @@ class MainWindow(QMainWindow):
 
     def set_profile(self, profile: Profile):
         """Install a reviewed source. Clear drafts associated with the previous person."""
-        self.profile = Profile.model_validate(profile)
+        source = Profile.model_validate(profile).model_dump()
+        from .profile_repair import add_missing_employment
+        add_missing_employment(source)
+        self.profile = Profile.model_validate(source)
         self.ideas = {}
         self._show_profile()
         self._reset_analysis()

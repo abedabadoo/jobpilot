@@ -324,3 +324,17 @@ def test_manual_workspace_is_blank_and_does_not_modify_master(tmp_path):
     assert draft["keywords"] == ""
     assert draft["last_run"] is None
     assert json.loads((source / "draft.json").read_text(encoding="utf-8")) == original
+
+
+def test_missing_employment_is_included_in_manual_and_anchored_drafts(tmp_path, monkeypatch):
+    source = tmp_path / "master"
+    master_draft(source)
+    monkeypatch.setattr("resumeforge.profile_repair._owner_profile", lambda profile: True)
+    data = tmp_path / "data"
+    manual = bridge.prepare_manual_workspace(data, master_dir=source)
+    anchored = bridge.prepare_workspace(data, role(), master_dir=source)
+    for folder in (manual, anchored):
+        draft = json.loads((folder / "draft.json").read_text(encoding="utf-8"))
+        assert draft["profile"]["roles"][0]["company"] == "WhiteDog Cyber"
+        assert draft["profile"]["roles"][1]["company"] == "Example Co"
+    assert len(json.loads((source / "draft.json").read_text())["profile"]["roles"]) == 1
