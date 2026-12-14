@@ -227,7 +227,9 @@ def test_estimated_dates_expire_after_84_hours_and_rediscovery_does_not_reset(st
     recent = add(
         store, "estimated-recent", None, created_at=(boundary + timedelta(seconds=1)).isoformat()
     )
-    active = add(store, "estimated-active", None, created_at=boundary.isoformat(), status="applying")
+    active = add(
+        store, "estimated-active", None, created_at=boundary.isoformat(), status="applying"
+    )
     refreshed = add(store, "estimated-old", None)
     assert refreshed["created_at"] == boundary.isoformat()
     assert refreshed["posted_at"] is None

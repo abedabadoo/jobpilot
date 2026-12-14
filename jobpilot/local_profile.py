@@ -168,7 +168,8 @@ def adopt_local_profile(store, master_dir: Path, score_job, settings: dict) -> b
         if (
             not current.get("email")
             or str(current["email"]).casefold() != candidate["email"].casefold()
-            or current.get("name", "").casefold() != candidate["name"].casefold()
+            or re.sub(r"[^a-z0-9]", "", str(current.get("name") or "").casefold())
+            != re.sub(r"[^a-z0-9]", "", candidate["name"].casefold())
             or not isinstance(current.get("experience"), list)
         ):
             return False
