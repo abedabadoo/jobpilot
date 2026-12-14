@@ -109,8 +109,14 @@ def _distinct(text, prior):
 def _templates(request, role):
     signals = [(request.focus, 8), (" ".join(request.keywords), 6),
                (request.job_description, 3), (role.title, 3)]
+    from .skills import non_it_posting
+    if non_it_posting(request.job_description):
+        # Do not let an earlier IT job select unrelated technical examples.
+        signals = signals[:-1]
     groups = []
-    for pattern, examples in _EXAMPLES.values():
+    for family, (pattern, examples) in _EXAMPLES.items():
+        if non_it_posting(request.job_description) and family in {"cloud", "risk", "security", "software", "analysis"}:
+            continue
         score = sum(weight * min(3, len(set(re.findall(pattern, value, re.I))))
                     for value, weight in signals)
         if score:
@@ -121,7 +127,7 @@ def _templates(request, role):
 
 
 _SYSTEM = """Write three fictional sample resume bullets to jog the applicant's memory.
-Use the role, topic and target job as inspiration. Make up realistic actions,
+Use the role, topic and target job as inspiration. Match the target occupation's language; do not assume an IT job or convert ordinary duties into software projects. Make up realistic actions,
 tools and concrete numeric examples. Each bullet must use at least one digit
 and illustrate a different kind of accomplishment. Use plain past-tense prose.
 Skip placeholders, headings, employer names and bullet marks. For each, give

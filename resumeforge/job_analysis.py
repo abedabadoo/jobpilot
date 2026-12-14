@@ -24,7 +24,7 @@ class Reading(Model):
 
 _SYSTEM = """Analyze ONLY the supplied hiring requirements. Rank up to seven distinct
 job capabilities, prioritizing the specialty, hands-on responsibilities, and required
-skills. Group alternative tools and languages into one OR requirement, not several
+skills. Treat service, office, maintenance, and other non-IT duties as first-class capabilities; do not assume a technical specialty. Group alternative tools and languages into one OR requirement, not several
 mandatory missing skills. Keep preferred qualifications lower than core duties.
 Classify degrees, licenses and certifications separately from performable capabilities.
 Ignore compensation, benefits, privacy disclosures, tracking codes, and recruiting

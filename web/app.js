@@ -1915,6 +1915,14 @@
     .querySelectorAll('[data-open-import]')
     .forEach((node) => node.addEventListener('click', () => showImport('email')));
   $('openImport').addEventListener('click', () => showImport());
+  $('openManualResume').addEventListener('click', () =>
+    action(
+      $('openManualResume'),
+      '/api/resumeforge/manual/open',
+      {},
+      'Opened a blank ResumeForge draft.',
+    ),
+  );
   $('cleanupJobs').addEventListener('click', showCleanupPreview);
   ['jobQuery', 'sourceFilter'].forEach((id) =>
     $(id).addEventListener(id === 'jobQuery' ? 'input' : 'change', renderJobs),

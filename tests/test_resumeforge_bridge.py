@@ -303,3 +303,25 @@ def test_old_run_without_report_prompts_retry(tmp_path):
     old = bridge.time.time_ns() - bridge._STALLED_RUN_NS - 2_000_000_000
     os.utime(folder, ns=(old, old))
     assert bridge.checked_run(workspace)["status"] == "unknown"
+
+
+
+def test_manual_workspace_is_blank_and_does_not_modify_master(tmp_path):
+    source = tmp_path / "master"
+    original = master_draft(source)
+    data = tmp_path / "data"
+    first = bridge.prepare_manual_workspace(data, master_dir=source)
+    second = bridge.prepare_manual_workspace(data, master_dir=source)
+    assert first != second
+    assert first.name.startswith("manual-")
+    draft = json.loads((first / "draft.json").read_text(encoding="utf-8"))
+    assert draft["profile"] == original["profile"]
+    assert draft["settings"]["provider"] == "none"
+    assert draft["settings"]["draft_mode"] == "grounded"
+    assert draft["job_description"] == ""
+    assert draft["job_title"] == ""
+    assert draft["job_company"] == ""
+    assert draft["job_posting_url"] == ""
+    assert draft["keywords"] == ""
+    assert draft["last_run"] is None
+    assert json.loads((source / "draft.json").read_text(encoding="utf-8")) == original

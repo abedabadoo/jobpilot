@@ -280,7 +280,8 @@ For each bullet, identify the task the target employer wants performed with the 
 Use the past role only to choose a plausible setting. A sentence about another use of the same tool misses the assignment.
 Avoid generic phrases such as 'tracked outcomes for KEYWORD', 'pilot for KEYWORD' and
 'quality checks for KEYWORD'. Integrate each capability naturally into a specific
-technical action and name the system, review, artifact, or decision involved.
+job-relevant action and name the work activity, equipment, record, service, or decision involved.
+Use the target occupation's vocabulary; do not introduce IT tools, cybersecurity jargon, or software projects into non-IT work unless the posting explicitly calls for them.
 Do not substitute a related but different task, tool, credential, or outcome merely because its wording overlaps the requirement.
 Connect the work to a visible artifact or decision and a measurable outcome. Prefer concrete counts and times to sweeping claims about quality or compliance.
 Given two target tools with similar names, use the actual capability requested. Spread different achievements across slots.

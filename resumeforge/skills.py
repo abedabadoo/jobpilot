@@ -260,6 +260,36 @@ def _direct_job_points(skill: str, rows) -> float:
     return max(points, default=0.0)
 
 
+def non_it_posting(posting: str) -> bool:
+    """Recognize a non-IT target, not the applicant's previous occupation.
+
+    Prefer explicit occupational cues in the title; for titleless descriptions,
+    require multiple distinct non-IT duties and no unmistakable IT specialty.
+    Ambiguous or hybrid postings retain the existing technical ranking.
+    """
+    if not posting.strip():
+        return False
+    heading = next((line.strip() for line in posting.splitlines() if line.strip()), "")
+    heading = re.split(r"\s+at\s+|\s+[-–—|]\s+", heading, maxsplit=1, flags=re.I)[0]
+    tech = r"\b(?:cybersecurity|information security|software (?:engineer|developer)|devsecops|devops|cloud (?:engineer|security|platform)|network (?:engineer|security)|IT (?:support|administrator|engineer)|systems administrator|data engineer|security engineer)\b"
+    general = r"\b(?:studio (?:assistant|associate)|office (?:administrator|assistant|manager)|administrative assistant|receptionist|(?:apartment|facilities|building|property|industrial|hotel) (?:turnover |maintenance )?technician|maintenance (?:technician|worker)|warehouse (?:associate|worker)|retail (?:associate|manager)|banquet server|customer service representative|teacher|tutor|accountant|registered nurse|logistics coordinator)\b"
+    if re.search(tech, heading, re.I):
+        return False
+    if re.search(general, heading, re.I):
+        return True
+    duties = (
+        r"\b(?:greet(?:ing)? (?:guests|clients|customers)|guest check.in|front desk)\b",
+        r"\b(?:appointment scheduling|schedule appointments|office calendars|office administration)\b",
+        r"\b(?:cleaning|sanitiz\w*|restock\w*|laundry)\b",
+        r"\b(?:electrical repairs|plumbing|drywall|painting|preventive maintenance)\b",
+        r"\b(?:invoices|bookkeeping|accounts payable|filing)\b",
+        r"\b(?:patient care|lesson plans|inventory control|shipment tracking)\b",
+    )
+    return not re.search(tech, posting, re.I) and sum(
+        bool(re.search(pattern, posting, re.I)) for pattern in duties
+    ) >= 2
+
+
 def choices(profile: Profile, keywords: list[Keyword] | list[str],
             job_description: str = "", selected: Iterable[Candidate] | None = None,
             model_order: Iterable[str] = ()) -> list[SkillChoice]:
@@ -280,6 +310,7 @@ def choices(profile: Profile, keywords: list[Keyword] | list[str],
     selected_list = list(selected) if selected is not None else None
     additions = _candidates_from_work(profile, selected_list, job_description, keys)
     rows = priorities.passages(job_description) if job_description else []
+    general_target = non_it_posting(job_description)
     model_rank = {_identity(s): i for i, s in enumerate(model_order)}
     values, seen = [], set()
     original_ids = {_identity(label) for label in original}
@@ -301,6 +332,10 @@ def choices(profile: Profile, keywords: list[Keyword] | list[str],
             elif priorities.related(label, requirement.term):
                 kw_scores.append(7 + weight * 4 / (1 + position / 18))
         priority = max(kw_scores, default=0)
+        # Source tenure and printed IT bullets do not establish relevance to a
+        # non-IT vacancy. This also constrains the engine's page-fill candidates.
+        if general_target and not (direct or priority):
+            continue
         display_bonus = 22 if any(keyword_matches(text, label) for text in demonstrated) else 0
         source_bonus = 4 if key in original_ids else 0
         suggested = 6 / (1 + model_rank[key]/6) if key in model_rank else 0

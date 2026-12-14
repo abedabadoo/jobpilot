@@ -243,6 +243,46 @@ def prepare_workspace(data_dir: Path, job: dict, *, master_dir: Path | None = No
     return workspace
 
 
+def prepare_manual_workspace(data_dir: Path, *, master_dir: Path | None = None) -> Path:
+    """Create an isolated blank draft from the saved profile, without a job ID."""
+    from uuid import uuid4
+
+    source = (Path(master_dir) if master_dir is not None else master_workspace()) / "draft.json"
+    if not source.is_file():
+        raise FileNotFoundError("Save your profile in ResumeForge before creating a manual resume.")
+    master = json.loads(source.read_text(encoding="utf-8"))
+    profile = master.get("profile")
+    settings = master.get("settings")
+    if (
+        not isinstance(profile, dict)
+        or not profile.get("name")
+        or profile.get("name") == "Morgan Example"
+        or not isinstance(profile.get("roles"), list)
+        or not profile["roles"]
+        or not isinstance(settings, dict)
+    ):
+        raise ValueError("Save a complete profile and model settings in ResumeForge first.")
+    workspace = Path(data_dir) / "resumeforge" / f"manual-{uuid4().hex}"
+    validate_workspace(data_dir, workspace)
+    _atomic_json(
+        workspace / "draft.json",
+        {
+            "version": 2,
+            "analyzed": False,
+            "last_run": None,
+            "profile": profile,
+            "settings": {**settings, "draft_mode": "grounded", "wording_policy": "rewrite"},
+            "job_description": "",
+            "edit_request": "",
+            "keywords": "",
+            "job_company": "",
+            "job_title": "",
+            "job_posting_url": "",
+        },
+    )
+    return workspace
+
+
 def open_editor(executable: Path, workspace: Path) -> None:
     combined = executable.name.lower().startswith("jobpilot")
     subprocess.Popen(

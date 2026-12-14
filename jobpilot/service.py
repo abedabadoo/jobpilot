@@ -1908,6 +1908,19 @@ def open_resumeforge_profile():
     return {"opened": True}
 
 
+@app.post("/api/resumeforge/manual/open")
+def open_manual_resumeforge():
+    try:
+        executable = resumeforge_bridge.desktop_executable()
+        workspace = resumeforge_bridge.prepare_manual_workspace(DATA)
+        resumeforge_bridge.open_editor(executable, workspace)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(503, "ResumeForge editor could not open.") from exc
+    return {"opened": True, "message": "Opened a blank ResumeForge draft."}
+
+
 @app.post("/api/jobs/{job_id}/resumeforge/open")
 def open_in_resumeforge(job_id: int):
     job = require_job(job_id)
