@@ -450,6 +450,7 @@ def test_research_carries_large_batches_forward_and_only_verified_posts_can_buil
         return {
             **next(alert for alert in alerts if alert["url"] == url),
             "description": "Build AWS IAM controls, use Python on Linux and maintain SOC 2 security controls.",
+            "posted_at": service.store.now(),
         }
 
     monkeypatch.setattr(collectors, "fetch_job", posting)

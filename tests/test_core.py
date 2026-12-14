@@ -5,8 +5,8 @@ import pytest
 from jobpilot.core import (
     adjusted_fit,
     canonical_url,
-    eligibility,
     effective_posting_date,
+    eligibility,
     freshness,
     score_job,
     validate_selection,

@@ -1325,7 +1325,11 @@
       );
       const cutoff = el('div', 'cleanup-cutoff-row');
       cutoff.append(
-        el('span', '', `Actual or estimated posting date on or before ${prettyDate(preview.cutoff, true)}`),
+        el(
+          'span',
+          '',
+          `Actual or estimated posting date on or before ${prettyDate(preview.cutoff, true)}`,
+        ),
         el('code', 'cleanup-cutoff', preview.cutoff),
       );
       content.append(cutoff);
