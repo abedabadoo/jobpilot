@@ -35,6 +35,14 @@ assert str(sample.get("contact", "")).endswith("example.invalid/morgan")
 assert (forge / "data/risk-guard.json").is_file()
 assert (forge / "fonts/LiberationSans-Regular.ttf").stat().st_size > 1000
 assert "commit " in (forge / "VENDORED_FROM").read_text(encoding="utf-8")
+# Validate the shared engine in the installed wheel, independently of checkout imports.
+import hashlib
+manifest = json.loads((forge / "VENDORED_SHARED.json").read_text(encoding="utf-8"))
+assert len(manifest["files"]) == 21 and len(manifest["commit"]) == 40
+for filename, expected in manifest["files"].items():
+    content = (forge / filename).read_text(encoding="utf-8").encode()
+    assert hashlib.sha256(content).hexdigest() == expected, filename
+
 
 for name in ("web", "remote_web"):
     assert asset_directory(name).is_relative_to(package), f"Unbundled {name} assets"
