@@ -85,6 +85,9 @@ jobs:
           if ($result.ExitCode -ne 0 -or !(Test-Path -LiteralPath $runtimeReport)) { throw 'Installed Windows runtime failed to initialize' }
           $native = Get-Content -LiteralPath $runtimeReport -Raw | ConvertFrom-Json
           if (!$native.ok -or $native.renderer -ne 'edgechromium') { throw 'Native Windows renderer was not initialized' }
+      - name: Verify native dashboard buttons and ResumeForge handoffs
+        shell: pwsh
+        run: python scripts/smoke_macos.py --app (Join-Path $env:RUNNER_TEMP 'JobPilot-Smoke/JobPilot.exe') --report build/native-acceptance.json --gui
       - name: Assemble the downloadable update
         shell: pwsh
         run: |

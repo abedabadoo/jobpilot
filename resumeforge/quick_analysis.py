@@ -7,11 +7,11 @@ The professional analyzer deliberately does not import this module by default.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 
 from .planning import _credential_matches, keyword_matches
-from .requirement_extraction import word_stems
+from .requirement_extraction import meaningful_requirement, word_stems
 
 
 @dataclass(frozen=True)
@@ -44,14 +44,14 @@ _GROUPS = (
     ),
     WorkGroup(
         "Cleaning, sanitation and room resets",
-        r"\b(?:clean\w*|saniti\w*|laundry|towels|room resets?|restock supplies)\b",
-        r"\b(?:clean\w*|saniti\w*|laundry|towels|room resets?)\b",
+        r"\b(?:clean\w*|saniti\w*|laundry|towels|room resets?|restock supplies|dishwash\w*)\b|\b(?:wash|rinse|dry|stack)\w*\b.*\b(?:dishes|utensils|plates)\b",
+        r"\b(?:saniti\w*|laundry|towels|room resets?|dishwash\w*)\b|\b(?:clean\w*|wash\w*|rins\w*|sweep\w*|mop\w*)\b.*\b(?:dishes|utensils|plates|kitchen|rooms?|work areas?|surfaces|bathrooms?|floors?|suites|equipment|tubs|filters|tables|counters)\b",
     ),
     WorkGroup(
         "Communication and issue resolution",
         r"\b(?:communicat\w*|interpersonal|concerns|resolv\w*|escalat\w*)\b",
         r"\b(?:guests?|customers?)\b.*\b(?:concerns|complaints?|inquiries)\b|\b(?:concerns|complaints?|inquiries)\b.*\b(?:guests?|customers?)\b",
-        r"\b(?:communicat\w*|escalat\w*|document\w*|investigat\w*|triage)\b.*\b(?:customers?|clients?|management|stakeholders?|findings|incidents?)\b",
+        r"\b(?:communicat\w*|escalat\w*|document\w*|record(?:ed|ing)?|investigat\w*|triage)\b.*\b(?:customers?|clients?|management|stakeholders?|findings|incidents?)\b",
     ),
     WorkGroup(
         "Independent operations and closing procedures",
@@ -61,15 +61,15 @@ _GROUPS = (
     ),
     WorkGroup(
         "Organization, reliability and attention to detail",
-        r"\b(?:reliable|reliability|punctual|dependable|detail.oriented|organized|proactive|positive attitude|team.first)\b",
+        r"\b(?:reliable|reliability|punctual|dependable|detail.oriented|attention to detail|organization|prioriti[sz]\w*|teamwork|organized|proactive|positive attitude|team.first)\b",
         r"\b(?:organized|accuracy|accurate|checklists|punctual|reliable)\b",
-        r"\b(?:document\w*|investigat\w*|records|scheduled shifts|audits?|evidence)\b",
+        r"\b(?:document\w*|investigat\w*|record(?:s|ed|ing)?|scheduled shifts|audits?|evidence)\b",
         "attribute",
     ),
     WorkGroup(
         "Records, documentation and administration",
-        r"\b(?:invoices?|records?|document\w*|billing|data entry)\b",
-        r"\b(?:invoices?|records?|document\w*|billing|data entry)\b",
+        r"\b(?:invoices?|record(?:s|ed|ing)?|document\w*|billing|data entry)\b",
+        r"\b(?:invoices?|record(?:s|ed|ing)?|document\w*|billing|data entry)\b",
     ),
     WorkGroup(
         "Appointments and scheduling",
@@ -107,12 +107,13 @@ _TASK = re.compile(
     r"maintain|perform|restock|follow|process|coordinate|repair|inspect|replace|"
     r"paint|pick|pack|operate|manage|resolve|communicate|troubleshoot|document|"
     r"answer|calibrate|use|build|analyze|configure|develop|monitor|provide|prepare|keep|handle|"
-    r"organize|track|reconcile|train|test|audit|design|implement|review)\w*\b",
+    r"organize|track|reconcile|train|test|audit|design|implement|review|wash|rinse|"
+    r"dry|sort|stack|load|unload|clear|remove|sweep|mop|dispose|store)\w*\b",
     re.I,
 )
 _QUALIFICATION = re.compile(
     r"^(?:strong|previous|prior|experience|proficiency|knowledge|"
-    r"comfortable|reliable|detail.oriented|organized|positive attitude|"
+    r"comfortable|reliable|reliability|attention to detail|teamwork|organization|detail.oriented|organized|positive attitude|"
     r"willing to|be comfortable|be dependable|proactively)\b",
     re.I,
 )
@@ -333,6 +334,8 @@ def analyze_quick(profile, job, keywords=()):
 
     for quote, section in _source_passages(job):
         text = quote.lower()
+        if not meaningful_requirement(quote):
+            continue
         if re.match(
             r"^(?:pay|salary|job type|competitive|opportunit|supportive|apply today)",
             text,

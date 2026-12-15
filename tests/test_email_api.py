@@ -9,8 +9,13 @@ from test_api import api
 @pytest.fixture
 def email_api(tmp_path, monkeypatch):
     client = api(tmp_path, monkeypatch)
-    from jobpilot import service
+    from jobpilot import posting_research, service
 
+    monkeypatch.setattr(
+        posting_research,
+        "research_employer_posting",
+        lambda *_: {"status": "not_found", "posting": None, "candidates": [], "truncated": False},
+    )
     service.store.set(
         "settings",
         {
@@ -135,7 +140,7 @@ def test_scheduled_gmail_import_count_excludes_other_search_sources(email_api, m
         "location": "Cincinnati, OH",
         "description": "AWS cloud security automation and access reviews. " * 5,
     }
-    monkeypatch.setattr(collectors, "discover", lambda *args: [board_job])
+    monkeypatch.setattr(collectors, "discover", lambda *args, **kwargs: [board_job])
     monkeypatch.setattr(collectors, "get_last_errors", lambda: [])
     monkeypatch.setattr(collectors, "get_last_email_result", lambda: {**result(), "links_found": 0})
     service.discover_once()
@@ -194,8 +199,8 @@ def test_email_sync_imports_once_and_keeps_alert_metadata_on_fetch_failure(email
     assert job["alert_received_at"] == alert["alert_received_at"]
     assert job["alert_subject"] == alert["alert_subject"]
     assert job["status"] == "needs_review"
-    problem = client.get("/api/problems").json()["problems"][0]
-    assert problem["url"] == alert["url"] and "PRIVATE_PROVIDER_TOKEN" not in str(problem)
+    assert client.get("/api/problems").json()["problems"] == []
+    assert "PRIVATE_PROVIDER_TOKEN" not in str(job["alert_research"])
     client.post("/api/email/sync", headers=headers, json={})
     assert wait_done(client)["imported"] == 0
     assert len(service.store.jobs()) == 1
@@ -533,3 +538,82 @@ def test_manual_posting_research_requires_no_inbox_login(email_api, monkeypatch)
         time.sleep(0.02)
     assert service.store.get_job(job["id"])["alert_research"]["state"] == "verified"
     assert client.get("/api/email/status").json()["state"] == "not_connected"
+
+
+def test_alert_research_finds_employer_and_reconciles_applied_history(email_api, monkeypatch):
+    service, _, _ = email_api
+    from jobpilot import posting_research
+
+    existing = service.store.add_job(
+        {
+            "url": "https://job-boards.greenhouse.io/acme/jobs/123",
+            "company": "Acme",
+            "title": "Security Engineer",
+            "source": "greenhouse",
+            "status": "applied",
+            "applied": True,
+            "documents": {"resumeforge_pdf": "existing.pdf"},
+        }
+    )
+    alert = service.store.add_job(
+        {
+            "url": "https://www.indeed.com/viewjob?jk=alert",
+            "company": "Acme",
+            "title": "Security Engineer",
+            "source": "email",
+            "status": "needs_review",
+            "description_missing": True,
+        }
+    )
+
+    def blocked(*_):
+        raise ValueError("aggregator unavailable")
+
+    monkeypatch.setattr(posting_research, "research_posting", blocked)
+    monkeypatch.setattr(
+        posting_research,
+        "research_employer_posting",
+        lambda *_: {
+            "status": "verified",
+            "posting": {
+                "url": existing["url"],
+                "title": existing["title"],
+                "company": "Acme",
+                "source_url": alert["url"],
+                "description": "Security operations and AWS Python incident response. " * 4,
+                "description_missing": False,
+                "provider_identity": "greenhouse:acme:123",
+            },
+            "candidates": [],
+            "truncated": False,
+        },
+    )
+    assert service._research_email_batch() == 1
+    jobs = service.store.jobs()
+    assert len(jobs) == 1 and jobs[0]["id"] == existing["id"]
+    assert jobs[0]["status"] == "applied" and jobs[0]["documents"] == existing["documents"]
+    assert not service.store.problems()
+
+
+def test_transient_alert_fetch_failure_is_status_not_problem(email_api, monkeypatch):
+    service, _, _ = email_api
+    from jobpilot import posting_research
+
+    job = service.store.add_job(
+        {
+            "url": "https://example.com/alert",
+            "title": "Security Engineer",
+            "company": "Acme",
+            "source": "email",
+            "status": "needs_review",
+            "description_missing": True,
+        }
+    )
+
+    def blocked(*_):
+        raise ValueError("temporarily unavailable")
+
+    monkeypatch.setattr(posting_research, "research_posting", blocked)
+    service._research_email_batch()
+    assert service.store.get_job(job["id"])["alert_research"]["state"] == "pending"
+    assert not service.store.problems()

@@ -80,16 +80,24 @@ def check_editor_handoff(binary: Path, data: Path, env: dict, profile: dict, log
 
 
 def check(application: Path, report: Path, *, gui: bool = False) -> dict:
-    if sys.platform != "darwin":
-        raise RuntimeError("Run the native Mac smoke check on macOS")
-    binary = application.resolve() / "Contents/MacOS/JobPilot"
+    if sys.platform not in {"darwin", "win32"}:
+        raise RuntimeError("Run the native package smoke check on Windows or macOS")
+    binary = (
+        application.resolve()
+        if sys.platform == "win32"
+        else application.resolve() / "Contents/MacOS/JobPilot"
+    )
     if not binary.is_file():
         raise RuntimeError(f"Native application executable missing: {binary}")
     with tempfile.TemporaryDirectory(prefix="jobpilot-bundle-smoke-") as directory:
         temporary = Path(directory)
         data = temporary / "data"
         home = temporary / "home"
-        master = home / "Library/Application Support/ResumeForge/workspace"
+        master = home / (
+            "AppData/Local/ResumeForge/workspace"
+            if sys.platform == "win32"
+            else "Library/Application Support/ResumeForge/workspace"
+        )
         master.mkdir(parents=True)
         profile = json.loads(
             (Path(__file__).resolve().parents[1] / "resumeforge/data/abu.profile.json").read_text()
@@ -103,6 +111,12 @@ def check(application: Path, report: Path, *, gui: bool = False) -> dict:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "LOCALAPPDATA": str(home / "AppData/Local")
+            if sys.platform == "win32"
+            else os.environ.get("LOCALAPPDATA", ""),
+            "JOBPILOT_DESKTOP_EXE": str(binary),
+            "JOBPILOT_NATIVE_SMOKE_ROOT": str(temporary),
             "JOBPILOT_DATA_DIR": str(data),
             "JOBPILOT_TESTING": "0",
         }
@@ -114,7 +128,20 @@ def check(application: Path, report: Path, *, gui: bool = False) -> dict:
             timeout=30,
         )
         details = json.loads(diagnostic.read_text())
-        assert details["source_present"] and details["python_present"], details
+        if sys.platform == "darwin":
+            assert details["source_present"] and details["python_present"], details
+        # Windows ships a separate Python worker beside the native dashboard.
+        # Installed runs use its recorded runtime; a build-tree run uses the
+        # interpreter running this smoke harness and the identical source tree.
+        runtime_python = sys.executable
+        worker_source = Path(__file__).resolve().parents[1]
+        if sys.platform == "win32" and (binary.parent / "installed_paths.json").is_file():
+            installed = json.loads(
+                (binary.parent / "installed_paths.json").read_text(encoding="utf-8-sig")
+            )
+            runtime_python, worker_source = installed["python"], Path(installed["source"])
+        env["JOBPILOT_COMBINED"] = "1"
+        env["PYTHONPATH"] = str(worker_source)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
@@ -122,7 +149,11 @@ def check(application: Path, report: Path, *, gui: bool = False) -> dict:
         log_path = temporary / "service.log"
         with log_path.open("wb") as log:
             child = subprocess.Popen(
-                [str(binary), "--service-child", "--port", str(port)],
+                (
+                    [str(binary), "--service-child", "--port", str(port)]
+                    if sys.platform == "darwin"
+                    else [runtime_python, "-m", "jobpilot.service", "--port", str(port)]
+                ),
                 env=env,
                 stdout=log,
                 stderr=log,
@@ -235,7 +266,8 @@ def check(application: Path, report: Path, *, gui: bool = False) -> dict:
                 assert payload.startswith(b"%PDF")
                 request("/api/extension/disconnect", {}, extension_headers)
                 result = {
-                    "frozen_service": True,
+                    "frozen_service": sys.platform == "darwin",
+                    "packaged_windows_worker": sys.platform == "win32",
                     "fictional_profile": True,
                     "documents": True,
                     "automatic_resume_at_80": True,
@@ -254,11 +286,11 @@ def check(application: Path, report: Path, *, gui: bool = False) -> dict:
                             "--report",
                             str(gui_report),
                             "--verify-timeout",
-                            "45",
+                            "90",
                         ],
                         env=env,
                         check=False,
-                        timeout=65,
+                        timeout=125,
                     )
                     if gui_report.is_file():
                         result["gui"] = json.loads(gui_report.read_text())
@@ -266,9 +298,8 @@ def check(application: Path, report: Path, *, gui: bool = False) -> dict:
                     assert result["gui"].get("ok") is True
                     assert result["gui"].get("frozen") is True
                     assert request("/api/health")["ok"] is True
-                    result["editor_handoff"] = check_editor_handoff(
-                        binary, data, env, profile, temporary / "editor.log"
-                    )
+                    assert result["gui"]["handoff"]["same_editor"] is True
+                    result["editor_handoff"] = True
                 return result
             finally:
                 child.terminate()

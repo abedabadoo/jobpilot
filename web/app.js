@@ -156,6 +156,17 @@
     } catch (_) {
       result = {};
     }
+    if (!response.ok && response.status === 405 && path.startsWith('/api/resumeforge/')) {
+      let backend = {};
+      try {
+        const health = await fetch('/api/health', { cache: 'no-store' });
+        if (health.ok) backend = await health.json();
+      } catch (_) {}
+      window.__jobpilotLastRequest = { method: 'POST', path, status: response.status, backend };
+      throw new Error(
+        'This JobPilot dashboard and its background service are incompatible. Quit and reopen JobPilot to finish the update. Your work is preserved.',
+      );
+    }
     if (!response.ok)
       throw new Error(
         text(
@@ -741,6 +752,7 @@
       : 'JobPilot is running on this PC.';
     $('heartbeat').textContent = relative(worker.heartbeat);
     $('searchNow').disabled = !connected;
+    $('cancelSearch').hidden = !state?.worker?.searching;
     $('workerExtra').replaceChildren(
       el('span', '', 'ResumeForge'),
       el(
@@ -938,7 +950,119 @@
     $('profileName').textContent = text(profile.name, 'Applicant profile');
     $('profileLocation').textContent = text(profile.location, 'Location not set');
   }
+  function reviewProfileConflicts() {
+    const sync = state?.profile_sync || {},
+      content = openModal('Review source changes', 'PROFILE SYNC');
+    const describe = (value) =>
+      value == null
+        ? 'Removed locally'
+        : typeof value === 'string'
+          ? value
+          : value.company
+            ? `${value.title || 'Experience'} at ${value.company} · ${(value.facts || []).length} saved facts`
+            : JSON.stringify(value, null, 2);
+    for (const item of sync.conflicts || []) {
+      const card = el('article', 'panel');
+      card.append(el('h3', '', item.source?.company || 'Experience change'));
+      if (item.reason) card.append(el('p', '', item.reason));
+      card.append(
+        el('p', '', 'JobPilot: ' + describe(item.local)),
+        el('p', '', 'ResumeForge: ' + describe(item.source)),
+      );
+      const controls = el('div', 'detail-actions');
+      for (const [label, choice] of [
+        ['Use ResumeForge version', 'source'],
+        ['Keep JobPilot version', 'local'],
+      ]) {
+        const choose = button(label, 'secondary');
+        choose.addEventListener('click', async () => {
+          choose.disabled = true;
+          try {
+            const result = await api('/api/profile/sync/resolve', {
+              revision: sync.source_revision,
+              id: item.id,
+              choice,
+            });
+            state.profile_sync = result.sync;
+            renderProfileSync();
+            reviewProfileConflicts();
+          } catch (error) {
+            toast(error.message, true);
+            choose.disabled = false;
+          }
+        });
+        controls.append(choose);
+      }
+      card.append(controls);
+      content.append(card);
+    }
+    if (!(sync.conflicts || []).length)
+      content.append(el('p', '', 'No unresolved source changes.'));
+  }
+  function renderProfileSync() {
+    const panel = $('profileSync');
+    if (!panel) return;
+    const sync = state?.profile_sync || {},
+      titles = {
+        current: 'Source profile synchronized',
+        conflict: 'Review source changes',
+        source_mismatch: 'Two source versions need review',
+        identity_mismatch: 'Review applicant details',
+      };
+    panel.replaceChildren(el('h2', '', titles[sync.status] || 'ResumeForge source profile'));
+    if (sync.source_path) {
+      const path = el('p', 'form-note', sync.source_path);
+      path.style.overflowWrap = 'anywhere';
+      panel.append(path);
+    }
+    panel.append(
+      el(
+        'p',
+        'form-note',
+        sync.last_synced_at
+          ? 'Last sync: ' + new Date(sync.last_synced_at).toLocaleString()
+          : 'Not synchronized yet.',
+      ),
+    );
+    if (sync.notice) panel.append(el('p', '', sync.notice));
+    if (sync.source_roles?.length)
+      panel.append(
+        el(
+          'p',
+          'form-note',
+          sync.source_roles
+            .map((r) => `${r.company}: ${r.evidence_count} source facts`)
+            .join(' · '),
+        ),
+      );
+    const controls = el('div', 'detail-actions'),
+      refresh = button('Sync source now', 'secondary', 'refresh'),
+      open = button('Open source profile', 'secondary', 'file');
+    refresh.addEventListener('click', () =>
+      action(refresh, '/api/profile/sync', {}, 'Profile source checked.'),
+    );
+    open.addEventListener('click', () =>
+      action(open, '/api/resumeforge/profile/open', {}, 'Source profile opened.'),
+    );
+    const backup = button('Profile backups & preferences', 'secondary', 'file');
+    backup.addEventListener('click', () =>
+      action(
+        backup,
+        '/api/resumeforge/profile/open',
+        {},
+        'Source profile opened. Choose Applicant & backups in ResumeForge.',
+      ),
+    );
+    controls.append(refresh, open, backup);
+    if (sync.conflicts?.length) {
+      const review = button('Review conflicts', 'primary');
+      review.addEventListener('click', reviewProfileConflicts);
+      controls.append(review);
+    }
+    panel.append(controls);
+  }
   function renderProfile() {
+    renderProfileSync();
     if (!state) return;
     const profile = state.profile || {},
       summary = $('profileSummary');
@@ -1994,6 +2118,18 @@
     }
   }
   $('checkJobPilotUpdates').addEventListener('click', checkJobPilotUpdates);
+  $('globalCheckUpdates').addEventListener('click', () => {
+    showView('settings');
+    checkJobPilotUpdates();
+  });
+  $('cancelSearch').addEventListener('click', () =>
+    action(
+      $('cancelSearch'),
+      '/api/control',
+      { action: 'cancel_search' },
+      'Stopping after current requests finish; completed results are saved.',
+    ),
+  );
   $('installJobPilotUpdate').addEventListener('click', installJobPilotUpdate);
   $('appliedQuery').addEventListener('input', renderApplied);
   $('clearJobFilters').addEventListener('click', () => {

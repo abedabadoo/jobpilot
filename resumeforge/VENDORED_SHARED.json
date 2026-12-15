@@ -1,17 +1,17 @@
 {
   "repository": "https://github.com/abedabadoo/resumeforge",
-  "version": "0.4.9",
-  "commit": "6fa6902bc94a10b294f4facf969191e845e2b8ad",
+  "version": "0.4.10",
+  "commit": "2b1a932d3fbf8eb5a27705a9c22452f81472f9c2",
   "overrides": {
     "desktop_window.py": "JobPilot document synchronization and cover-letter research/editor integration"
   },
   "files": {
-    "__init__.py": "7ca847635f84f29b5816cf31bc8854cb84f6dfc27b17c5dd133140de41f3b1e9",
+    "__init__.py": "0b7b398f7679b1b7bbd744d6edf725042578ccd32e01ad138a9b57a601fdf14e",
     "models.py": "60637cb12ce5e00b9a2b363e87025fd7e1f3fd99e7e7718372ea2669871b4caa",
-    "engine.py": "1215aa7134d8ac8cef41d43ff7e79b7e08ecc9cff64f40e7935178aa2acf9b24",
-    "quick_analysis.py": "b085efb7688d952b0e503f0986a2eacc68e67c485afd0a68454f2992e7a546e7",
-    "quick_workflow.py": "03649a101ba62e3a277a51dddf8daae6143838bcbede33f798c0f1919278d8e5",
-    "workflow_support.py": "32200c8cfa9d5d2b304c8579749edb2edc545c570a4ea7acb410c1c78dc403e0",
+    "engine.py": "7e656517ebc7341a7b9e2dc2e946557ce708a5b37165105d9d2d6c0e76b662ab",
+    "quick_analysis.py": "71e3fbe5f97a638489d78ebc1953e9b46d6b19aba7a8ec77e5f65398c532ac2b",
+    "quick_workflow.py": "8d0a9500bdb214bc14169c54e57c80043e212756c568f75d4ec23eea146cccb0",
+    "workflow_support.py": "3412bc5ff438585ba24dd0f46d1e10da52b6e5af129f3fc62af88d6d09aca56c",
     "content_selection.py": "6fea837ce176bda3c1c293cc3b985446468b5e79a411791edeea3f5a70b2a725",
     "layout.py": "a891d68d2f13a3488e812d7403ad44e0347c143a78fbcd6c8009c85be6e98bef",
     "planning.py": "4d22bde2d1f7f6f3a12ea11b61bfb63fa51096bf07e70367e39c06e707005fe8",
@@ -20,12 +20,16 @@
     "skills.py": "f6410297a1d447b530323cb9086ccadff9796d6b556fb9a7dcc4ae4b91d54aad",
     "ideas.py": "9905d232aea555817d7669eedcf2dd33e85a90ce12d999c49e1d2cde248d2f23",
     "job_analysis.py": "4793525328d2d07e40c14e3d9c823ea32e0231d63639064f77d09d8d704dcd4e",
-    "requirement_extraction.py": "ff16a10dddd4568e2b55174145e34d57f204d30203a2c141d340862a6f7a0f9e",
+    "requirement_extraction.py": "9fd34f0b4742bb84950b5d8792d834b5931a9bfe5161dbf516e9f569bd593d84",
     "desktop_support.py": "bba47174e27b3d3886afe1918708ee45ec84186a864908bc04d7e4c59357e0c2",
     "profile_repair.py": "8c4004e404b104bde7714930ecc6149048da90bac8a423be7ec246781f2e8d92",
-    "profile_sync.py": "c554c980cd52fedf14c82cdc8a15a1271dd73146a242b01c2b091683325c5549",
+    "profile_sync.py": "d9f718412e986b2996873a04a97e825f6382e6e4d50f52cf4cf834c0d1e1c690",
+    "profile_merge.py": "d32890bbf4e8fd993a23ed565fd897c2d21198b58cb4cd551011996c985f60b0",
+    "profile_portability.py": "2076077ef9d37dea6bfb142bdd5700fbe1147aad9269d2cc56c424f03a384ab4",
+    "profile_tools.py": "13f56b923dcbf513205eeb0c0acef08a9b188226922834674b84a89d0c10e33d",
+    "document_history.py": "ee475ebbbdabd1de39d2fa7f3082b2946c4eeddeba14299f0849f6a991a77f85",
     "desktop.py": "631253e5dc01c4226f9ecbdd5811f647a946de6b1b5da66eead4ebf7d946a755",
-    "desktop_handoff.py": "762ada6524971521a27218d701f4df2997281a005d6d567aa65cfdfd41d0496a",
+    "desktop_handoff.py": "d4ea257fe46209dd30d1c8afaac03ae4481f4272f4dc3b86a91701cc04a5067a",
     "cover_letter.py": "8184af713d6ad51027f0f86d61b0def0798440d72de0e15a0a535e92394ef84d"
   }
 }

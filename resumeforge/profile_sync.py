@@ -17,6 +17,8 @@ METADATA_KEYS = (
     "applicant_preferences",
     "workspace_revision",
     "cover_letter",
+    "inferred_identity",
+    "last_export",
 )
 
 
@@ -89,28 +91,71 @@ def inherit_source(
             else "",
             "settings_revision": settings_revision(settings),
         }
-    changed_source = imported is not None and imported != current_revision
-    if local_revision == current_revision or (imported and local_revision == imported):
-        if local_revision != current_revision:
-            draft["profile"] = copy.deepcopy(profile)
-            draft["last_run"] = None
-            draft["analyzed"] = False
-        sync.update(source_revision=current_revision, status="current")
-        sync.pop("notice", None)
-        sync.pop("latest_source_revision", None)
-    elif changed_source or not imported:
-        sync.update(
-            status="conflict",
-            latest_source_revision=current_revision,
-            notice="The source profile changed and this draft has local profile edits. "
-            "Your edits were kept. Review the source before generating new documents.",
+    baseline = sync.get("baseline_profile")
+    if not isinstance(baseline, dict) and imported:
+        try:
+            import_record = json.loads(
+                (source_dir / "source-profile.previous.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            if profile_revision(import_record.get("profile", {})) == imported:
+                baseline = import_record["profile"]
+        except (OSError, ValueError, TypeError):
+            pass
+    if isinstance(baseline, dict) and local_revision != current_revision:
+        from .profile_merge import merge_profiles
+        from .models import Profile
+
+        merged, conflicts = merge_profiles(
+            draft["profile"], baseline, profile, unresolved=sync.get("conflicts", [])
         )
-        # A checked local choice remains usable while this same source
-        # conflict is unresolved. Only a newly observed source revision makes
-        # that choice stale again.
-        if observed != current_revision:
+        merged = Profile.model_validate(merged).model_dump()
+        if merged != draft["profile"]:
+            draft["profile"] = merged
             draft["last_run"] = None
             draft["analyzed"] = False
+        sync.update(
+            source_revision=current_revision,
+            baseline_profile=copy.deepcopy(profile),
+            conflicts=conflicts,
+            status="conflict" if conflicts else "current",
+        )
+        if conflicts:
+            sync["notice"] = (
+                "Some source changes overlap with local edits. Other employers and evidence were synchronized; review the remaining conflicts."
+            )
+        else:
+            sync.pop("notice", None)
+            sync.pop("latest_source_revision", None)
+    else:
+        changed_source = imported is not None and imported != current_revision
+        if local_revision == current_revision or (
+            imported and local_revision == imported
+        ):
+            if local_revision != current_revision:
+                draft["profile"] = copy.deepcopy(profile)
+                draft["last_run"] = None
+                draft["analyzed"] = False
+            sync.update(source_revision=current_revision, status="current")
+            sync.pop("notice", None)
+            sync.pop("latest_source_revision", None)
+        elif changed_source or not imported:
+            sync.update(
+                status="conflict",
+                latest_source_revision=current_revision,
+                notice="The source profile changed and this draft has local profile edits. "
+                "Your edits were kept. Review the source before generating new documents.",
+            )
+            # A checked local choice remains usable while this same source
+            # conflict is unresolved. Only a newly observed source revision makes
+            # that choice stale again.
+            if observed != current_revision:
+                draft["last_run"] = None
+                draft["analyzed"] = False
+        if draft.get("profile") == profile:
+            sync["baseline_profile"] = copy.deepcopy(profile)
+            sync.pop("conflicts", None)
     sync["observed_source_revision"] = current_revision
     # Model configuration belongs to the workspace after a local change.
     # Refresh inherited settings only while they still match the import.

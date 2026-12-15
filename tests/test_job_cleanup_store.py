@@ -253,3 +253,46 @@ def test_verified_date_replaces_estimate_before_cleanup_confirmation(store):
     assert repaired["posted_at"] == NOW.isoformat()
     assert not repaired["posting_date_estimated"]
     assert store.delete_old_jobs(CUTOFF, [old["id"]])["deleted_count"] == 0
+
+
+def test_newly_revealed_removed_provider_identity_removes_alert_and_remembers_alias(store):
+    removed = store.add_job(
+        {
+            "url": "https://boards.greenhouse.io/acme/jobs/123",
+            "company": "Acme",
+            "requisition_id": "123",
+        }
+    )
+    store.remove_job(removed["id"])
+    alert = store.add_job({"url": "https://linkedin.com/jobs/view/999", "company": "Acme"})
+    result = store.reconcile_job_identity(
+        alert["id"],
+        {
+            "apply_url": "https://job-boards.greenhouse.io/acme/jobs/123",
+            "requisition_id": "123",
+            "employer_requisition_id": "REQ-9",
+        },
+    )
+    assert result is None
+    assert store.get_job(alert["id"]) is None
+    reopened = Store(store.path)
+    assert reopened.add_job({"url": "https://linkedin.com/jobs/view/999"}) is None
+    assert (
+        reopened.add_job(
+            {
+                "url": "https://job-boards.greenhouse.io/acme/jobs/123",
+                "company": "Different display name",
+            }
+        )
+        is None
+    )
+
+
+def test_legacy_removed_url_tombstones_gain_provider_identity_on_reopen(store):
+    with store.connect() as connection:
+        connection.execute(
+            "INSERT INTO removed_job_identities VALUES(?,?,?)",
+            ("url", "https://boards.greenhouse.io/acme/jobs/123", 42),
+        )
+    reopened = Store(store.path)
+    assert reopened.add_job({"url": "https://job-boards.greenhouse.io/acme/jobs/123"}) is None

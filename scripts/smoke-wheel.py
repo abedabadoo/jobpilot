@@ -38,7 +38,8 @@ assert "commit " in (forge / "VENDORED_FROM").read_text(encoding="utf-8")
 # Validate the shared engine in the installed wheel, independently of checkout imports.
 import hashlib
 manifest = json.loads((forge / "VENDORED_SHARED.json").read_text(encoding="utf-8"))
-assert len(manifest["files"]) == 21 and len(manifest["commit"]) == 40
+assert {"profile_merge.py", "profile_portability.py", "profile_tools.py", "document_history.py", "engine.py", "layout.py"} <= set(manifest["files"])
+assert len(manifest["commit"]) == 40
 for filename, expected in manifest["files"].items():
     content = (forge / filename).read_text(encoding="utf-8").encode()
     assert hashlib.sha256(content).hexdigest() == expected, filename

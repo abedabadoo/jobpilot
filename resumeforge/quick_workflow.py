@@ -9,21 +9,21 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 import re
 import shutil
+from pathlib import Path
 
 from .layout import Selection, Typesetter, clean
-from .models import Candidate, Keyword, Plan, Review
+from .models import Candidate, Keyword, Plan, Review, Model
+from pydantic import Field
 from .planning import capability_overlap, keyword_matches
-
 
 ACCOMPLISHMENT_CATEGORIES = frozenset(
     {"responsibility", "capability", "tool", "attribute"}
 )
 _ACTION = re.compile(
     r"^(?:(?:analy[sz]|communicat|complet|coordinat|creat|ensur|handl|investigat|"
-    r"manag|organiz|prioriti[sz]|provid|resolv|rout|schedul|updat)(?:e|es|ed|ing)|"
+    r"manag|organiz|prepar|prioriti[sz]|process|provid|resolv|rout|schedul|updat)(?:e|es|ed|ing)|"
     r"(?:answer|audit|clean|design|develop|document|help|maintain|monitor|own|perform|"
     r"report|restock|review|support|track|train|work)(?:s|ed|ing)?|"
     r"assess(?:es|ed|ing)?|build(?:s|ing)?|built)\b",
@@ -38,22 +38,82 @@ _JARGON = re.compile(
 )
 
 
+def _plain_source_variants(text):
+    """Task-specific abstractions with explicit source predicates, never new history."""
+    from .requirement_extraction import qualified_subject
+
+    if qualified_subject(text) or re.search(
+        r"\b(?:not|never|without|only|if|unless|observed|assisted|helped|supported|colleagues?|they|their|who|whose|which)\b",
+        text,
+        re.I,
+    ):
+        return []
+
+    def has(pattern):
+        return bool(re.search(pattern, text, re.I))
+
+    variants = []
+    security = has(r"\b(?:SOC\s*2|ISO(?:/IEC)?\s*27001|security)\b")
+    if (
+        security
+        and has(r"^(?:run|ran|manag\w*|led)\b")
+        and has(r"evidence operations")
+        and has(r"remediat\w*.*controls")
+    ):
+        variants.append("Managed security compliance evidence and remediated controls.")
+    if (
+        security
+        and has(r"^(?:drove|led|conducted|completed|performed)\b")
+        and has(r"internal audit")
+        and has(r"\bcontrols\b")
+    ):
+        variants.append(
+            "Conducted an internal security audit across compliance controls."
+        )
+    if (
+        has(r"^automated\b")
+        and has(r"vulnerability scan uploads?")
+        and has(r"weekly|recurring")
+        and has(r"evidence (?:continuity|operations)|compliance")
+    ):
+        variants.append(
+            "Automated recurring security scan uploads to support compliance recordkeeping."
+        )
+    if (
+        has(r"\bbuilt\b")
+        and has(r"notifications?|notification workflows")
+        and has(r"structured tracking")
+        and has(r"vulnerabilit\w*")
+        and has(r"bug bounty")
+    ):
+        variants.append(
+            "Built notifications and structured tracking for vulnerability and bug bounty items."
+        )
+    return variants
+
+
 def source_sentences(text):
     """Complete sentences and independent source action clauses.
 
     Never detach a quantified result from its preceding activity. Only exact
     source actions, capitalization and optional acronym expansions are used.
     """
+    from .requirement_extraction import qualified_subject
+
     text = clean(text)
     sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z])", text)
     alternatives = [text] + [s for s in sentences if len(s.split()) >= 4]
     for sentence in sentences:
         # A relative subject or scope qualifier can govern every coordinated
         # verb. Keep those statements whole rather than changing who did what.
-        if not _ACTION.match(sentence) or re.search(
-            r"\b(?:who|whom|whose|which|that|as|while|when|because|they|them|he|she|colleagues?|their|never|not|without|unless|except|only|if)\b",
-            sentence,
-            re.I,
+        if (
+            qualified_subject(sentence)
+            or not _ACTION.match(sentence)
+            or re.search(
+                r"\b(?:who|whom|whose|which|that|as|while|when|because|they|them|he|she|colleagues?|their|never|not|without|unless|except|only|if)\b",
+                sentence,
+                re.I,
+            )
         ):
             continue
         # Commas splitting lists of objects are not clause boundaries. A new
@@ -66,7 +126,7 @@ def source_sentences(text):
         )
         for index, clause in enumerate(clauses):
             clause = clause.strip(" ;,.")
-            if not _ACTION.match(clause) or len(clause.split()) < 5:
+            if not _ACTION.match(clause) or len(clause.split()) < 3:
                 continue
             if index and re.search(
                 r"\d|\b(?:percent|hundred|thousand)\b", clause, re.I
@@ -83,6 +143,7 @@ def source_sentences(text):
         )
         if simplified != sentence:
             alternatives.append(simplified)
+    alternatives.extend(_plain_source_variants(text))
     return list(dict.fromkeys(alternatives))
 
 
@@ -215,10 +276,21 @@ def _rewrite_issues(profile, candidate):
     return issues
 
 
+class EvidenceRewrite(Model):
+    evidence_id: str
+    text: str = Field(min_length=1, max_length=500)
+
+
+class QuickRewrites(Model):
+    rewrites: list[EvidenceRewrite] = Field(default_factory=list, max_length=9)
+
+
 def _model_rewrites(request, profile, plan, rows, progress):
     from .planning import call_json
 
-    progress("Writing concise alternatives from the same verified role evidence")
+    progress(
+        "Writing concise alternatives from verified role evidence (one attempt, up to 90 seconds)"
+    )
     records = []
     for role in profile.roles:
         evidence = [
@@ -226,55 +298,74 @@ def _model_rewrites(request, profile, plan, rows, progress):
             for e in profile.evidence().values()
             if e.role_id == role.id and e.confirmed
         ]
+        evidence.sort(key=lambda e: -_score(e.text, e.id, rows))
         records.extend(
             {
-                "role_id": role.id,
                 "company": role.company,
                 "title": role.title,
-                "slot_id": e.id
-                if any(b.id == e.id for b in role.bullets)
-                else "fact:" + e.id,
                 "evidence_id": e.id,
-                "text": e.text,
+                "text": e.text[:1800],
             }
-            for e in evidence[:8]
+            for e in evidence[:3]
         )
+    records = records[:18]
     system = (
-        "Rewrite verified resume evidence in plain language for this application. Return a Plan with only candidates; "
-        "one or two concise useful candidates for EVERY role_id in the input, each 12-25 words. "
-        "Do not stop after the first employer. Preserve employer, role_id, slot_id, "
-        "original evidence_ids and original work context (security, audit, bug bounty, etc.). "
+        "Rewrite verified resume evidence in plain language. Return at most nine concise rewrites, "
+        "covering every employer when useful. Copy each evidence_id exactly and write 12-25 words. "
+        "Preserve the applicant's original actions, objects, negation and work context (security, audit, bug bounty). "
         "Emphasize actual communication, organization, handoffs and operational ownership. "
-        "Do not invent target-industry experience or turn job duties into history. "
-        "Do not add results, availability, eligibility or metrics. Omit numbers rather than transplant them. "
+        "Do not invent target-industry experience, guest/sales/physical-cleaning work, metrics or availability. "
         "Use only source activity/object words or ordinary equivalents: owned/managed, documented/recorded, "
-        "communicated/shared, triaged/prioritized. Never invent guest, membership, sales, sauna or cleaning work. "
-        "Set origin=source, parts=[], needs_confirmation=false. Leave summary, proposed_claims and skill_order empty."
+        "communicated/shared, triaged/prioritized. Omit evidence that cannot be usefully rewritten."
     )
     try:
         response = call_json(
-            request.settings,
+            request.settings.model_copy(
+                update={"timeout_seconds": min(90, request.settings.timeout_seconds)}
+            ),
             system,
             json.dumps(
                 {
-                    "posting": request.job_description[:6000],
-                    "priorities": [row["term"] for row in rows],
-                    "role_ids": [role.id for role in profile.roles],
-                    "source": records[:60],
+                    "posting": request.job_description[:4000],
+                    "priorities": [row["term"] for row in rows[:12]],
+                    "source": records,
                 }
             ),
-            Plan.model_json_schema(),
-            output_model=Plan,
-            max_tokens=1200,
+            QuickRewrites.model_json_schema(),
+            output_model=QuickRewrites,
+            max_tokens=900,
             local_only=True,
             max_attempts=1,
         )
-        generated = Plan.model_validate(response)
+        rewrites = QuickRewrites.model_validate(response)
     except (RuntimeError, ValueError) as exc:
         return [], [
             "Local rewrite unavailable; verified source excerpts retained. "
             + str(exc)[:250]
         ]
+    supplied = {record["evidence_id"] for record in records}
+    evidence = profile.evidence()
+    generated = Plan()
+    for index, item in enumerate(rewrites.rewrites):
+        if item.evidence_id not in supplied:
+            continue
+        source = evidence[item.evidence_id]
+        slot = (
+            item.evidence_id
+            if any(
+                b.id == item.evidence_id for role in profile.roles for b in role.bullets
+            )
+            else "fact:" + item.evidence_id
+        )
+        generated.candidates.append(
+            Candidate(
+                id="rewrite:" + str(index),
+                role_id=source.role_id,
+                slot_id=slot,
+                text=item.text,
+                evidence_ids=[item.evidence_id],
+            )
+        )
     admitted, rejected = [], []
     slots = set()
     for index, candidate in enumerate(generated.candidates[:24]):
@@ -331,11 +422,16 @@ def _score(text, evidence_id, rows):
         score += 3
     # Technical specifics still qualify when the posting actually asks for
     # them. Otherwise prefer the source's plain, transferable action clause.
-    score -= sum(
+    jargon = sum(
         2
         for match in _JARGON.finditer(text)
         if not keyword_matches(target, match.group())
     )
+    linked = any(evidence_id in row.get("evidence_ids", []) for row in rows)
+    # A supported audit or recordkeeping task remains useful transferable
+    # experience even when its source names technical systems. Prefer plain
+    # evidence first; do not discard legitimate work merely for its setting.
+    score = max(score, 2.5) - min(jargon, 1.5) if linked else score - jargon
     return score
 
 
@@ -395,7 +491,11 @@ def prepare_quick(profile, posting, keywords=(), reviewed_priorities=None):
         # Prefer one complete sentence over a dense multi-sentence bullet.
         shortest = min(
             alternatives,
-            key=lambda text: (-_score(text, record.id, actionable), len(text.split())),
+            key=lambda text: (
+                -_score(text, record.id, actionable),
+                len(text.split()) < 5,
+                len(text.split()),
+            ),
         )
         slot = (
             record.id
@@ -421,13 +521,20 @@ def prepare_quick(profile, posting, keywords=(), reviewed_priorities=None):
 
 
 def concise_selection(profile, plan, rows):
-    """Retain employment chronology and one or two useful statements per role."""
+    """Retain chronology and up to nine distinct, relevant source statements."""
     actionable = [
         row for row in rows if row.get("category") in ACCOMPLISHMENT_CATEGORIES
     ]
-    chosen = []
+    chosen, remaining = [], []
+    from .requirement_extraction import meaningful_requirement
+
+    per_role = max(3, (6 + len(profile.roles) - 1) // len(profile.roles))
     for index, role in enumerate(profile.roles):
-        options = [c for c in plan.candidates if c.role_id == role.id]
+        options = [
+            c
+            for c in plan.candidates
+            if c.role_id == role.id and meaningful_requirement(c.text)
+        ]
         options.sort(
             key=lambda c: (
                 -_score(c.text, c.evidence_ids[0], actionable),
@@ -441,14 +548,48 @@ def concise_selection(profile, plan, rows):
             or _score(options[0].text, options[0].evidence_ids[0], actionable) > 0
         ):
             chosen.append(options[0])
-            # A second statement must add relevant evidence; page fullness
-            # cannot justify printing an otherwise unrelated accomplishment.
-            if (
-                len(options) > 1
-                and _score(options[1].text, options[1].evidence_ids[0], actionable)
-                > 0.5
-            ):
-                chosen.append(options[1])
+            remaining.extend(options[1:])
+    while remaining and len(chosen) < 9:
+        covered = {
+            row["term"]
+            for row in actionable
+            if any(
+                evidence_id in row.get("evidence_ids", [])
+                for candidate in chosen
+                for evidence_id in candidate.evidence_ids
+            )
+        }
+        # Give a distinct supported duty a place before repeating an already
+        # demonstrated skill. A cleaning example should survive stronger but
+        # repetitive administrative examples when the posting asks for both.
+        remaining.sort(
+            key=lambda candidate: (
+                -sum(
+                    row["term"] not in covered
+                    and candidate.evidence_ids[0] in row.get("evidence_ids", [])
+                    for row in actionable
+                ),
+                -_score(candidate.text, candidate.evidence_ids[0], actionable),
+                len(candidate.text.split()),
+            )
+        )
+        candidate = remaining.pop(0)
+        score = _score(candidate.text, candidate.evidence_ids[0], actionable)
+        linked = any(
+            candidate.evidence_ids[0] in row.get("evidence_ids", [])
+            for row in actionable
+        )
+        if score <= 0 or (score <= 0.5 and not linked):
+            continue
+        if sum(c.role_id == candidate.role_id for c in chosen) >= per_role:
+            continue
+        if any(
+            c.slot_id == candidate.slot_id
+            or clean(c.text).casefold() == clean(candidate.text).casefold()
+            for c in chosen
+        ):
+            continue
+        chosen.append(candidate)
     return chosen
 
 
@@ -521,7 +662,7 @@ def _transferable_labels(profile):
         if e.confirmed and not qualified_subject(e.text)
     )
     labels = []
-    if re.search(r"\b(?:document\w*|records|evidence)\b", source, re.I):
+    if re.search(r"\b(?:document\w*|record(?:s|ed|ing)?|evidence)\b", source, re.I):
         labels.append("documentation")
     if re.search(r"\b(?:coordinat\w*|handoffs?)\b", source, re.I):
         labels.append("team coordination")
@@ -662,8 +803,7 @@ def run_quick(request, directory: Path, progress=None):
             ],
         }
     )
-    from .planning import keyword_coverage
-    from .planning import CALLS
+    from .planning import CALLS, keyword_coverage
 
     report["inference_calls"] = list(CALLS.get() or [])
     report["keyword_coverage"] = keyword_coverage(

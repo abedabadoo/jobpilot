@@ -645,10 +645,10 @@ def checked_run(workspace: Path) -> dict:
             saved = json.loads(draft.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise ValueError("The ResumeForge role workspace could not be read.") from exc
-        from resumeforge.workflow_support import input_signature
+        from resumeforge.workflow_support import resume_signature_matches
 
         signature = saved.get("result_signature")
-        if signature and signature != input_signature(saved):
+        if signature and not resume_signature_matches(signature, saved):
             return {"status": "outdated", "run_id": folder.name}
         if not _source_snapshot_current(saved):
             return {"status": "outdated", "run_id": folder.name}

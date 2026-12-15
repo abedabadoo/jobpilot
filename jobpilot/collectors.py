@@ -29,6 +29,8 @@ import keyring
 import requests
 from bs4 import BeautifulSoup
 
+from .posting_identity import provider_identity
+
 log = logging.getLogger(__name__)
 _errors: list[dict] = []
 _search_warnings: list[dict] = []
@@ -187,7 +189,7 @@ def _canonical_link(url: str) -> str:
 
 
 def _job(source, url, title="", company="", location="", description="", posted_at=None, **extra):
-    return {
+    job = {
         "source": source,
         "url": _canonical_link(url),
         "title": _text(title),
@@ -197,6 +199,9 @@ def _job(source, url, title="", company="", location="", description="", posted_
         "posted_at": _date(posted_at),
         **extra,
     }
+    if identity := provider_identity(job):
+        job["provider_identity"] = identity
+    return job
 
 
 def _jsonld_postings(value):
@@ -233,6 +238,9 @@ def _linkedin_posting(soup, requested_url, final_url):
         "no longer accepting applications" in status.get_text(" ", strip=True).casefold()
         for status in main.select(".closed-job, .top-card-layout [class*=status]")
     )
+    published = soup.select_one(
+        '[itemprop~="datePublished"], meta[name="datePublished"]'
+    ) or main.select_one("time[datetime]")
     return _job(
         "linkedin",
         final_url,
@@ -240,6 +248,7 @@ def _linkedin_posting(soup, requested_url, final_url):
         company.get_text(" ", strip=True),
         location.get_text(" ", strip=True) if location else "",
         str(description),
+        (published.get("content") or published.get("datetime")) if published else None,
         requisition_id=identity,
         posting_closed=closed,
     )
@@ -870,6 +879,9 @@ def _board_jobs(source: str, board: str) -> list[dict]:
                 row.get("content", ""),
                 row.get("first_published") or row.get("published_at"),
                 requisition_id=str(row.get("id", "")),
+                employer_requisition_id=str(row.get("requisition_id") or ""),
+                ats_board=board,
+                public_job_id=str(row.get("id", "")),
             )
         elif source == "lever":
             job = _job(
@@ -881,6 +893,8 @@ def _board_jobs(source: str, board: str) -> list[dict]:
                 row.get("descriptionPlain") or row.get("description", ""),
                 row.get("createdAt"),
                 requisition_id=str(row.get("id", "")),
+                ats_board=board,
+                public_job_id=str(row.get("id", "")),
             )
         else:
             if row.get("isListed") is False:
@@ -894,6 +908,8 @@ def _board_jobs(source: str, board: str) -> list[dict]:
                 row.get("descriptionPlain") or row.get("descriptionHtml", ""),
                 row.get("publishedAt"),
                 requisition_id=str(row.get("id", "")),
+                ats_board=board,
+                public_job_id=str(row.get("id", "")),
             )
         direct = _text(row.get("applyUrl"))
         if direct:
@@ -920,27 +936,84 @@ def _greenhouse_slug(url: str) -> str | None:
     return slug.lower() if re.fullmatch(r"[A-Za-z0-9_-]{1,100}", slug) else None
 
 
-def _greenhouse_catalog_board(board: str, profile: dict, settings: dict) -> tuple[list[dict], bool]:
+def _greenhouse_failure(board, exc, *, stage="board", job_id=None):
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status == 429:
+        kind, retryable = "rate_limited", True
+    elif status == 403:
+        kind, retryable = "access_denied", True
+    elif status in (404, 410):
+        kind, retryable = "not_found", False
+    elif status is not None:
+        kind, retryable = "http_error", status >= 500
+    elif isinstance(exc, (requests.Timeout, TimeoutError)):
+        kind, retryable = "timeout", True
+    elif isinstance(exc, requests.RequestException):
+        kind, retryable = "transport", True
+    elif isinstance(exc, (ValueError, TypeError, KeyError, AttributeError)):
+        kind, retryable = "invalid_response", True
+    else:
+        kind, retryable = "unexpected", True
+    delay = 60
+    if status in (403, 429):
+        delay = 900
+        retry = (getattr(response, "headers", {}) or {}).get("Retry-After")
+        if retry:
+            try:
+                delay = int(retry)
+            except (TypeError, ValueError):
+                from email.utils import parsedate_to_datetime
+
+                try:
+                    delay = math.ceil(parsedate_to_datetime(retry).timestamp() - time.time())
+                except (TypeError, ValueError, OverflowError):
+                    pass
+    failure = {
+        "board": board,
+        "stage": stage,
+        "kind": kind,
+        "retryable": retryable,
+        "retry_after_seconds": max(1, min(delay, 86400)),
+    }
+    if status is not None:
+        failure["http_status"] = status
+    if job_id is not None:
+        failure["public_job_id"] = str(job_id)
+    return failure
+
+
+def _greenhouse_catalog_board(board: str, profile: dict, settings: dict, *, cancelled=None):
+    """Return available jobs and explicit board/detail coverage (no silent failures)."""
     from .core import parse_date, role_assessment
 
+    outcome = {"board": board, "status": "ok", "failures": []}
+    if cancelled and cancelled():
+        return [], {**outcome, "status": "cancelled"}
     base = f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs"
     try:
         body, _ = _get_public(base)
-        rows = json.loads(body).get("jobs", [])
-    except Exception:
-        return [], False
+        rows = json.loads(body).get("jobs")
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError("Invalid board listing")
+    except Exception as exc:
+        return [], {**outcome, "status": "error", "failures": [_greenhouse_failure(board, exc)]}
     jobs = []
     for row in rows:
+        if cancelled and cancelled():
+            return jobs, {**outcome, "status": "cancelled"}
         if row.get("internal_job_id") is None or not row.get("id"):
             continue
         if role_assessment(row, profile, settings)[0] == "excluded":
             continue
-        published = parse_date(row.get("first_published"))
+        published = parse_date(row.get("first_published") or row.get("published_at"))
         if published and datetime.now(timezone.utc) - published > timedelta(days=90):
             continue
         try:
             detail, _ = _get_public(f"{base}/{row['id']}")
             item = json.loads(detail)
+            if not isinstance(item, dict) or str(item.get("id")) != str(row["id"]):
+                raise ValueError("Mismatched job detail")
             job = _job(
                 "greenhouse",
                 item.get("absolute_url") or row.get("absolute_url", ""),
@@ -953,12 +1026,20 @@ def _greenhouse_catalog_board(board: str, profile: dict, settings: dict) -> tupl
                 or item.get("published_at")
                 or row.get("published_at"),
                 requisition_id=str(row["id"]),
+                employer_requisition_id=str(
+                    item.get("requisition_id") or row.get("requisition_id") or ""
+                ),
+                ats_board=board,
+                public_job_id=str(row["id"]),
             )
             if job["url"] and job["title"]:
                 jobs.append(job)
-        except Exception:
-            continue
-    return jobs, True
+        except Exception as exc:
+            outcome["status"] = "partial"
+            outcome["failures"].append(
+                _greenhouse_failure(board, exc, stage="detail", job_id=row["id"])
+            )
+    return jobs, outcome
 
 
 def get_last_errors() -> list[dict]:
@@ -972,7 +1053,9 @@ def get_last_search_result() -> dict:
         return json.loads(json.dumps(_search_result))
 
 
-def discover(settings: dict, profile: dict) -> list[dict]:
+def discover(
+    settings: dict, profile: dict, *, progress=None, checkpoint=None, cancelled=None
+) -> list[dict]:
     jobs, summaries, seen = [], {}, set()
     with _errors_lock:
         _search_warnings.clear()
@@ -1027,7 +1110,10 @@ def discover(settings: dict, profile: dict) -> list[dict]:
             state["descriptions_missing"] += 1
         return True
 
+    configured_greenhouse = {}
     for board in list(settings.get("ats_boards", []))[:30]:
+        if cancelled and cancelled():
+            break
         source = str(board.get("source", "ats")).lower()
         state = summary(source)
         state["queries_planned"] += 1
@@ -1035,7 +1121,18 @@ def discover(settings: dict, profile: dict) -> list[dict]:
         try:
             for job in _board_jobs(source, str(board["board"])):
                 add_job(job, state)
+            if source == "greenhouse":
+                configured_greenhouse[str(board["board"]).lower()] = {
+                    "status": "ok",
+                    "failures": [],
+                }
         except Exception as exc:
+            if source == "greenhouse":
+                slug = str(board.get("board", "")).lower()
+                configured_greenhouse[slug] = {
+                    "status": "error",
+                    "failures": [_greenhouse_failure(slug, exc)],
+                }
             state.update(
                 status="error",
                 message="An employer board could not be read.",
@@ -1044,6 +1141,8 @@ def discover(settings: dict, profile: dict) -> list[dict]:
 
     greenhouse_next_cursor = None
     greenhouse_total_boards = 0
+    greenhouse_retry_queue, greenhouse_failures = [], []
+    greenhouse_cancelled = bool(cancelled and cancelled())
     if settings.get("greenhouse_discovery"):
         boards = list(
             dict.fromkeys(
@@ -1064,34 +1163,166 @@ def discover(settings: dict, profile: dict) -> list[dict]:
                 cursor = int(settings.get("_greenhouse_cursor", 0)) % len(boards)
             except (TypeError, ValueError):
                 cursor = 0
-            count = min(GREENHOUSE_BATCH_SIZE, len(boards))
-            batch = [boards[(cursor + index) % len(boards)] for index in range(count)]
-            state["queries_planned"] += count
-            state["catalog_boards_checked"] = count
-            state["catalog_total_boards"] = len(boards)
-            failed = 0
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                for found, ok in pool.map(
-                    lambda board: _greenhouse_catalog_board(board, profile, settings), batch
+            # Retries consume at most a quarter of the bounded pass; fresh
+            # catalogue rotation keeps making progress even during outages.
+            now = time.time()
+            retries = {}
+            for entry in settings.get("_greenhouse_retry_queue", [])[:2000]:
+                if not isinstance(entry, dict):
+                    continue
+                slug = entry.get("board")
+                try:
+                    attempts, due = int(entry["attempts"]), float(entry["next_retry_at"])
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+                if (
+                    isinstance(slug, str)
+                    and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", slug)
+                    and 0 < attempts < 3
+                    and math.isfinite(due)
                 ):
-                    state["queries_attempted"] += 1
-                    if not ok:
-                        failed += 1
-                    for job in found:
-                        add_job(job, state)
-            greenhouse_next_cursor = (cursor + count) % len(boards)
-            state["catalog_boards_failed"] = failed
-            state["message"] = (
-                f"Checked {count} of {len(boards)} Greenhouse employer boards this pass"
-                + (f"; {failed} could not be read." if failed else ".")
-            )
-            if failed >= max(10, count // 10) and state["status"] == "ok":
-                state.update(
-                    status="partial",
-                    message=f"Checked {count - failed} of {count} Greenhouse boards; several boards could not be read.",
+                    retries[slug.lower()] = dict(
+                        entry, board=slug.lower(), attempts=attempts, next_retry_at=due
+                    )
+
+            def record_outcome(board, failures):
+                greenhouse_failures.extend(failures)
+                retryable = [failure for failure in failures if failure["retryable"]]
+                if not retryable:
+                    retries.pop(board, None)
+                    return
+                attempts = int(retries.get(board, {}).get("attempts", 0)) + 1
+                delay = min(
+                    86400,
+                    max(
+                        60 * 2 ** (attempts - 1),
+                        *(failure["retry_after_seconds"] for failure in retryable),
+                    ),
                 )
+                if attempts < 3:
+                    retries[board] = {
+                        "board": board,
+                        "attempts": attempts,
+                        "next_retry_at": now + delay,
+                        "kind": retryable[0]["kind"],
+                    }
+                else:
+                    retries.pop(board, None)
+                    for failure in retryable:
+                        failure["retry_exhausted"] = True
+
+            for slug, outcome in configured_greenhouse.items():
+                record_outcome(slug, outcome["failures"])
+            due = sorted(
+                (
+                    entry
+                    for entry in retries.values()
+                    if entry["next_retry_at"] <= now and entry["board"] not in configured_greenhouse
+                ),
+                key=lambda entry: entry["next_retry_at"],
+            )
+            retry_boards = [
+                entry["board"] for entry in due[: min(32, max(1, GREENHOUSE_BATCH_SIZE // 4))]
+            ]
+            count = min(max(0, GREENHOUSE_BATCH_SIZE - len(retry_boards)), len(boards))
+            fresh = [
+                (boards[(cursor + index) % len(boards)], (cursor + index + 1) % len(boards))
+                for index in range(count)
+            ]
+            fresh_slugs = {board for board, _ in fresh}
+            work = [(board, None) for board in retry_boards if board not in fresh_slugs] + fresh
+            state.update(
+                catalog_boards_checked=0,
+                catalog_boards_attempted=0,
+                catalog_boards_failed=sum(
+                    bool(outcome["failures"]) for outcome in configured_greenhouse.values()
+                ),
+                catalog_boards_skipped=0,
+                catalog_boards_deferred=0,
+                catalog_total_boards=len(boards),
+            )
+            state["queries_planned"] += sum(board not in configured_greenhouse for board, _ in work)
+            greenhouse_next_cursor = cursor
+
+            def emit_checkpoint(found=()):
+                payload = {
+                    "greenhouse_next_cursor": greenhouse_next_cursor,
+                    "greenhouse_total_boards": len(boards),
+                    "greenhouse_retry_queue": list(retries.values()),
+                    "greenhouse_failures": list(greenhouse_failures),
+                    "greenhouse_cancelled": greenhouse_cancelled,
+                    "jobs": list(found),
+                }
+                if checkpoint:
+                    checkpoint(payload)
+                if progress:
+                    progress(dict(state))
+
+            # Submit one small wave at a time so cancellation never leaves an
+            # entire 1,000-board batch queued behind in-flight network requests.
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for offset in range(0, len(work), 8):
+                    if cancelled and cancelled():
+                        greenhouse_cancelled = True
+                        break
+                    wave = work[offset : offset + 8]
+
+                    def scan(task):
+                        board, _ = task
+                        if board in configured_greenhouse:
+                            return [], configured_greenhouse[board]
+                        if board in retries and retries[board]["next_retry_at"] > now:
+                            return [], {"status": "deferred", "failures": []}
+                        return _greenhouse_catalog_board(
+                            board, profile, settings, cancelled=cancelled
+                        )
+
+                    for (board, next_cursor), (found, outcome) in zip(wave, pool.map(scan, wave)):
+                        if outcome["status"] == "cancelled":
+                            greenhouse_cancelled = True
+                            for job in found:
+                                add_job(job, state)
+                            emit_checkpoint(found)
+                            break
+                        if board in configured_greenhouse:
+                            state["catalog_boards_skipped"] += 1
+                        elif outcome["status"] == "deferred":
+                            state["catalog_boards_deferred"] += 1
+                        else:
+                            state["queries_attempted"] += 1
+                            state["catalog_boards_attempted"] += 1
+                            state["catalog_boards_checked"] += outcome["status"] != "error"
+                        failures = outcome["failures"]
+                        if board not in configured_greenhouse and outcome["status"] != "deferred":
+                            if failures:
+                                state["catalog_boards_failed"] += 1
+                            record_outcome(board, failures)
+                        for job in found:
+                            add_job(job, state)
+                        if next_cursor is not None:
+                            greenhouse_next_cursor = next_cursor
+                        emit_checkpoint(found)
+                    if greenhouse_cancelled:
+                        break
+            greenhouse_retry_queue = list(retries.values())
+            if greenhouse_failures or greenhouse_cancelled:
+                state["status"] = "partial"
+            state["message"] = (
+                f"Read {state['catalog_boards_checked']} of {state['catalog_boards_attempted']} attempted Greenhouse boards; "
+                f"{state['catalog_boards_failed']} boards had failures; "
+                f"{state['catalog_boards_skipped']} already checked configured boards skipped; "
+                f"{state['catalog_boards_deferred']} waiting for retry cooldown."
+                + (
+                    " Scan cancelled; remaining boards will resume next pass."
+                    if greenhouse_cancelled
+                    else ""
+                )
+            )
+            emit_checkpoint()
 
     for source in dict.fromkeys(sources):
+        if cancelled and cancelled():
+            break
         if source not in (
             "linkedin",
             "indeed",
@@ -1246,6 +1477,9 @@ def discover(settings: dict, profile: dict) -> list[dict]:
             completed_at=datetime.now(timezone.utc).isoformat(),
             greenhouse_next_cursor=greenhouse_next_cursor,
             greenhouse_total_boards=greenhouse_total_boards,
+            greenhouse_retry_queue=greenhouse_retry_queue,
+            greenhouse_failures=greenhouse_failures,
+            greenhouse_cancelled=greenhouse_cancelled,
             search_title_next_cursor=next_title_cursor,
             greenhouse_learned_boards=sorted(
                 {

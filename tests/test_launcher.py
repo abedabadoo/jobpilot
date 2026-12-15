@@ -206,9 +206,13 @@ def test_frozen_mac_service_uses_bundle_executable_and_resources(tmp_path, monke
 
 def test_ready_service_is_reused_without_starting_another_process(tmp_path, monkeypatch):
     launcher = launcher_module()
-    monkeypatch.setattr(
-        launcher, "endpoint_ready", lambda url, *a, **kw: url == launcher.SERVICE_URL
-    )
+    identity = {
+        "ok": True,
+        "pid": 100,
+        **launcher.service_identity.expected_identity({"source": str(tmp_path)}, tmp_path),
+    }
+    monkeypatch.setattr(launcher, "read_service_health", lambda: identity)
+    monkeypatch.setattr(launcher, "service_owned", lambda *args: True)
     monkeypatch.setattr(
         launcher, "start_child", lambda *a, **kw: pytest.fail("resident service restarted")
     )
@@ -311,7 +315,9 @@ def test_dashboard_verification_dispatches_without_initializing_user_profile(tmp
     assert launcher.main() == 0
     assert captured["url"] == "http://127.0.0.1:54321"
     assert captured["show_dashboard"] is launcher.show_dashboard
-    assert captured["instance_factory"] is launcher.PosixDesktopInstance
+    assert captured["instance_factory"] is (
+        launcher.DesktopInstance if sys.platform == "win32" else launcher.PosixDesktopInstance
+    )
     assert json.loads(report.read_text())["ok"] is True
 
 
@@ -411,3 +417,66 @@ def test_resumeforge_runtime_probe_initializes_qt_without_user_data(tmp_path, mo
     assert launcher.main() == 0
     assert json.loads(report.read_text())["ok"] is True
     assert calls == [[], "quit"]
+
+
+def test_incompatible_owned_service_is_retired_before_starting_replacement(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    launcher = launcher_module()
+    source = tmp_path / "app"
+    (source / "jobpilot").mkdir(parents=True)
+    (source / "jobpilot/service.py").write_text("")
+    paths = {
+        "source": str(source),
+        "python": launcher.sys.executable,
+        "desktop_exe": str(source / "JobPilot.exe"),
+    }
+    expected = launcher.service_identity.expected_identity(paths, tmp_path / "data")
+    old = {**expected, "ok": True, "pid": 100, "version": "1.5.7", "capabilities": []}
+    health = iter([old, old, None])
+    calls = []
+    monkeypatch.setattr(launcher, "read_service_health", lambda: next(health))
+    monkeypatch.setattr(launcher, "service_owned", lambda *a: True)
+    monkeypatch.setattr(launcher.service_identity, "process_details", lambda pid: {})
+    monkeypatch.setattr(
+        launcher, "control_worker", lambda body: calls.append(("control", body)) or {"ok": True}
+    )
+    monkeypatch.setattr(
+        launcher,
+        "start_child",
+        lambda *a, **k: calls.append(("start", a[0])) or SimpleNamespace(pid=200),
+    )
+    monkeypatch.setattr(
+        launcher, "wait_endpoint", lambda *a, **k: calls.append(("verified", k["expected"]))
+    )
+    monkeypatch.setattr(launcher, "service_port_open", lambda: False)
+    assert launcher.ensure_services(paths, tmp_path / "data") == {"service_pid": 200}
+    assert [c[0] for c in calls] == ["control", "start", "verified"]
+    assert calls[0][1] == {"action": "shutdown", "preserve_preferences": True}
+
+
+def test_unverified_port_owner_is_not_stopped_or_reused(tmp_path, monkeypatch):
+    launcher = launcher_module()
+    monkeypatch.setattr(
+        launcher, "read_service_health", lambda: {"ok": True, "pid": 100, "version": "old"}
+    )
+    monkeypatch.setattr(launcher, "service_owned", lambda *a: False)
+    monkeypatch.setattr(
+        launcher, "control_worker", lambda *a: pytest.fail("unrelated process controlled")
+    )
+    monkeypatch.setattr(
+        launcher, "start_child", lambda *a, **k: pytest.fail("duplicate worker started")
+    )
+    with pytest.raises(RuntimeError, match="left running"):
+        launcher.ensure_services({"source": str(tmp_path)}, tmp_path)
+
+
+def test_unresponsive_occupied_port_does_not_start_a_second_worker(tmp_path, monkeypatch):
+    launcher = launcher_module()
+    monkeypatch.setattr(launcher, "read_service_health", lambda: None)
+    monkeypatch.setattr(launcher, "service_port_open", lambda: True)
+    monkeypatch.setattr(
+        launcher, "start_child", lambda *a, **k: pytest.fail("duplicate worker started")
+    )
+    with pytest.raises(RuntimeError, match="identity"):
+        launcher.ensure_services({"source": str(tmp_path)}, tmp_path)

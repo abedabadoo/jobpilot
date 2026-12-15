@@ -95,7 +95,7 @@ def test_greenhouse_scan_cursor_and_new_boards_persist(monitor_api, monkeypatch)
         posting("existing", url="https://job-boards.greenhouse.io/existingboard/jobs/123")
     )
     seen = []
-    monkeypatch.setattr(collectors, "discover", lambda conf, _: seen.append(conf) or [])
+    monkeypatch.setattr(collectors, "discover", lambda conf, _, **kwargs: seen.append(conf) or [])
     monkeypatch.setattr(collectors, "get_last_errors", lambda: [])
     monkeypatch.setattr(
         collectors,
@@ -139,7 +139,7 @@ def test_existing_open_jobs_receive_revised_fit_scores(monitor_api, monkeypatch)
             description="7+ years of experience in cloud security. Maintain AWS controls and investigate security alerts.",
         )
     )
-    monkeypatch.setattr(collectors, "discover", lambda *_: [])
+    monkeypatch.setattr(collectors, "discover", lambda *_, **kwargs: [])
     monkeypatch.setattr(collectors, "get_last_errors", lambda: [])
     monkeypatch.setattr(collectors, "get_last_search_result", lambda: {"sources": []})
     service.discover_once()
@@ -163,7 +163,7 @@ def test_search_summary_explains_new_existing_filtered_and_removed_records(
         posting("removed"),
         posting("unrelated", title="Store Manager"),
     ]
-    monkeypatch.setattr(collectors, "discover", lambda *_: records)
+    monkeypatch.setattr(collectors, "discover", lambda *_, **kwargs: records)
     monkeypatch.setattr(collectors, "get_last_errors", lambda: [])
     monkeypatch.setattr(
         collectors, "get_last_search_result", lambda: {"sources": []}, raising=False
@@ -186,7 +186,9 @@ def test_partial_source_saves_cards_without_generic_problem_spam(monitor_api, mo
     monkeypatch.setattr(
         collectors,
         "discover",
-        lambda *_: [posting("card", source="linkedin", description="", description_missing=True)],
+        lambda *_, **kwargs: [
+            posting("card", source="linkedin", description="", description_missing=True)
+        ],
     )
     monkeypatch.setattr(
         collectors,
@@ -235,7 +237,7 @@ def test_failed_search_advances_schedule_instead_of_retrying_each_second(monitor
         "settings", {**service.settings(), "search_enabled": True, "search_interval_minutes": 5}
     )
 
-    def unavailable(*_):
+    def unavailable(*_, **kwargs):
         raise RuntimeError("Network unavailable")
 
     monkeypatch.setattr(collectors, "discover", unavailable)
@@ -263,7 +265,7 @@ def test_search_repairs_an_existing_alert_that_correct_metadata_now_filters(
         alert_metadata_version=1,
         description_missing=True,
     )
-    monkeypatch.setattr(collectors, "discover", lambda *_: [corrected])
+    monkeypatch.setattr(collectors, "discover", lambda *_, **kwargs: [corrected])
     monkeypatch.setattr(collectors, "get_last_errors", lambda: [])
     monkeypatch.setattr(collectors, "get_last_search_result", lambda: {"sources": []})
     service.discover_once()
@@ -307,7 +309,7 @@ def test_filtered_rediscovery_recovers_date_without_removing_role(monitor_api, m
     saved = service.store.add_job(posting("recover-date", posted_at=None))
     date = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
     monkeypatch.setattr(
-        collectors, "discover", lambda *_: [posting("recover-date", posted_at=date)]
+        collectors, "discover", lambda *_, **kwargs: [posting("recover-date", posted_at=date)]
     )
     monkeypatch.setattr(service, "score_job", lambda *_: 50)
     monkeypatch.setattr(collectors, "get_last_errors", lambda: [])
@@ -317,3 +319,71 @@ def test_filtered_rediscovery_recovers_date_without_removing_role(monitor_api, m
     assert job["posted_at"] == date
     assert job["created_at"] == saved["created_at"]
     assert job["status"] == saved["status"]
+
+
+def test_discovery_checkpoints_jobs_cursor_retry_and_cancel(monitor_api, monkeypatch):
+    service, client, headers = monitor_api
+    from jobpilot import collectors
+
+    retry = [{"board": "recoverable", "attempts": 1, "next_retry_at": 42, "kind": "timeout"}]
+    job = posting("checkpointed")
+
+    def discover(conf, profile, *, progress, checkpoint, cancelled):
+        assert conf["_greenhouse_retry_queue"] == []
+        checkpoint({"greenhouse_next_cursor": 17, "greenhouse_retry_queue": retry, "jobs": [job]})
+        assert service.store.jobs()[0]["title"] == job["title"]
+        assert service.store.get("greenhouse_cursor") == 17
+        progress({"source": "greenhouse", "status": "running", "message": "Checked 17 boards"})
+        assert service.store.get("last_search_result")["status"] == "running"
+        assert (
+            client.post(
+                "/api/control", headers=headers, json={"action": "cancel_search"}
+            ).status_code
+            == 200
+        )
+        assert cancelled()
+        return [job]
+
+    monkeypatch.setattr(collectors, "discover", discover)
+    monkeypatch.setattr(collectors, "get_last_errors", lambda: [])
+    monkeypatch.setattr(
+        collectors, "get_last_search_result", lambda: {"sources": [], "greenhouse_cancelled": True}
+    )
+    service.discover_once()
+    assert service.store.get("greenhouse_retry_queue") == retry
+    result = service.store.get("last_search_result")
+    assert result["status"] == "cancelled"
+    assert result["imported"] == 1 and result["checked"] == 1
+    assert not service.worker["searching"]
+
+
+def test_drain_preserves_preferences_and_stops_new_work(monitor_api):
+    service, client, headers = monitor_api
+    service.store.set("settings", {**service.settings(), "search_enabled": True})
+    before = service.store.get("settings")
+    assert client.post("/api/control", headers=headers, json={"action": "drain"}).status_code == 200
+    assert not service.search_due()
+    assert service.store.get("settings") == before
+    assert client.get("/api/health").json()["draining"]
+    assert (
+        client.post("/api/control", headers=headers, json={"action": "cancel_drain"}).status_code
+        == 200
+    )
+    assert service.store.get("settings") == before
+
+
+@pytest.mark.parametrize("action", ["drain", "shutdown"])
+def test_maintenance_rejects_new_email_and_cover_tasks(monitor_api, action):
+    service, client, headers = monitor_api
+    job = service.store.add_job(posting("maintenance"))
+    assert (
+        client.post(
+            "/api/control", headers=headers, json={"action": action, "preserve_preferences": True}
+        ).status_code
+        == 200
+    )
+    for route in ("/api/email/sync", f"/api/jobs/{job['id']}/cover-letter"):
+        response = client.post(route, headers=headers, json={"action": "generate", "revision": 0})
+        assert response.status_code == 409
+        assert "maintenance" in response.json()["detail"].lower()
+    assert not service.email_task_running.is_set()

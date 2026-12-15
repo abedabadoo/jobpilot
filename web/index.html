@@ -45,6 +45,9 @@
           <span data-icon="settings"></span>Preferences
         </button>
       </nav>
+      <button class="button secondary" id="globalCheckUpdates" type="button">
+        <span data-icon="refresh"></span>Check for updates
+      </button>
       <div class="sidebar-bottom">
         <div class="applied-summary">
           <span>Applications tracked</span><strong id="appliedTotal">0</strong
@@ -137,6 +140,9 @@
               </div>
             </dl>
           </div>
+          <button class="button secondary" id="cancelSearch" type="button" hidden>
+            Cancel current search
+          </button>
           <p id="monitorResult" class="monitoring-result">
             Results will appear after your first check.
           </p>
@@ -359,6 +365,7 @@
             <span data-icon="edit"></span>Edit profile
           </button>
         </header>
+        <div class="panel profile-sync" id="profileSync"></div>
         <div class="profile-summary panel" id="profileSummary"></div>
         <div class="experience-list" id="experienceList"></div>
       </section>

@@ -7,6 +7,7 @@ import ctypes
 import json
 import logging
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -15,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from jobpilot import service_identity
 from jobpilot.platforms import (
     PosixDesktopInstance,
     application_data_dir,
@@ -112,20 +114,34 @@ def service_command(paths: dict) -> list[str]:
     return [paths["python"], "-m", "jobpilot.service", "--port", "8765"]
 
 
-def endpoint_ready(base_url: str, path: str, *, service: bool = False) -> bool:
+def endpoint_ready(base_url: str, path: str, *, service: bool = False, expected=None) -> bool:
     try:
         result = request_json(path, base_url=base_url, timeout=1)
-        return result.get("ok") is True if service else bool(result.get("version"))
+        return (
+            (
+                not service_identity.compatibility_issues(result, expected)
+                if expected
+                else result.get("ok") is True
+            )
+            if service
+            else bool(result.get("version"))
+        )
     except (OSError, ValueError, KeyError):
         return False
 
 
 def wait_endpoint(
-    base_url: str, path: str, process: subprocess.Popen, *, service: bool = False, seconds: int = 45
+    base_url: str,
+    path: str,
+    process: subprocess.Popen,
+    *,
+    service: bool = False,
+    seconds: int = 45,
+    expected=None,
 ) -> None:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if endpoint_ready(base_url, path, service=service):
+        if endpoint_ready(base_url, path, service=service, expected=expected):
             return
         if process.poll() is not None:
             raise RuntimeError(
@@ -159,46 +175,118 @@ def start_child(
     return process
 
 
+def read_service_health():
+    try:
+        result = request_json("/api/health", timeout=2)
+        return result if isinstance(result, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def service_owned(health, paths, data):
+    try:
+        recorded = int((Path(data) / "service.pid").read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        recorded = None
+    details = service_identity.process_details(health.get("pid"))
+    return service_identity.owns_service(health, paths, data, details, recorded_pid=recorded)
+
+
+def service_port_open():
+    parsed = urlparse(SERVICE_URL)
+    try:
+        with socket.create_connection((parsed.hostname, parsed.port or 80), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
 def ensure_services(paths: dict, data: Path) -> dict:
     data.mkdir(parents=True, exist_ok=True)
+    expected = service_identity.expected_identity(paths, data)
     env = child_environment(data)
     status = {}
-    if not endpoint_ready(SERVICE_URL, "/api/health", service=True):
-        python = Path(paths["python"])
-        source = Path(paths["source"])
-        if not python.is_file() or (
-            not paths.get("bundled_service") and not (source / "jobpilot" / "service.py").is_file()
-        ):
-            raise RuntimeError(
-                "JobPilot runtime/source is missing. Reinstall JobPilot to repair it."
-            )
-        if sys.platform == "win32" or paths.get("bundled_service"):
-            env["JOBPILOT_DESKTOP_EXE"] = paths["desktop_exe"]
-        else:
-            env.pop("JOBPILOT_DESKTOP_EXE", None)
-        process = start_child(
-            service_command(paths),
-            cwd=source,
-            env=env,
-            log_name="service",
-            data=data,
+    existing = read_service_health()
+    if not existing and service_port_open():
+        raise RuntimeError(
+            "The local service port is occupied but its identity could not be verified. The existing process was left running; no second worker was started."
         )
-        wait_endpoint(SERVICE_URL, "/api/health", process, service=True)
-        status["service_pid"] = process.pid
+    if existing:
+        if not service_owned(existing, paths, data):
+            raise RuntimeError(
+                "Another process or JobPilot workspace is using the local service port. It was left running. Close that installation before opening this one."
+            )
+        issues = service_identity.compatibility_issues(existing, expected)
+        if not issues:
+            return {"service_reused": True}
+        logging.info("Replacing incompatible owned service: %s", issues)
+
+        def progress(message):
+            (data / "logs").mkdir(exist_ok=True)
+            (data / "logs" / "runtime-status.json").write_text(
+                json.dumps({"message": message, "expected": expected, "running": existing}),
+                encoding="utf-8",
+            )
+
+        def shutdown():
+            current = read_service_health()
+            if current and current.get("pid") != existing.get("pid"):
+                raise RuntimeError(
+                    "The background service changed during the update. Reopen JobPilot to verify its identity."
+                )
+            if current:
+                reply = control_worker({"action": "shutdown", "preserve_preferences": True})
+                if reply.get("ok") is not True:
+                    raise OSError("The background service has not finished its current operation.")
+
+        def retiring():
+            current = read_service_health()
+            if current:
+                return current
+            # The listener can close before outstanding work has finished.
+            # Wait for the verified service process instead of starting two workers.
+            return service_identity.process_details(existing.get("pid")) or None
+
+        drain = (
+            (lambda: control_worker({"action": "drain"}))
+            if "service.drain" in (existing.get("capabilities") or [])
+            else None
+        )
+        progress("Finishing the previous background service before updating JobPilot.")
+        service_identity.retire_service(
+            shutdown=shutdown,
+            refresh=retiring,
+            drain=drain,
+            cancel_drain=(lambda: control_worker({"action": "cancel_drain"})) if drain else None,
+            progress=progress,
+        )
+    python = Path(paths["python"])
+    source = Path(paths["source"])
+    if not python.is_file() or (
+        not paths.get("bundled_service") and not (source / "jobpilot" / "service.py").is_file()
+    ):
+        raise RuntimeError("JobPilot runtime/source is missing. Reinstall JobPilot to repair it.")
+    if sys.platform == "win32" or paths.get("bundled_service"):
+        env["JOBPILOT_DESKTOP_EXE"] = paths["desktop_exe"]
     else:
-        status["service_reused"] = True
+        env.pop("JOBPILOT_DESKTOP_EXE", None)
+    process = start_child(
+        service_command(paths), cwd=source, env=env, log_name="service", data=data
+    )
+    wait_endpoint(SERVICE_URL, "/api/health", process, service=True, expected=expected)
+    status["service_pid"] = process.pid
     return status
 
 
 class DesktopInstance:
     """Per-user desktop singleton; a second launch opens the first dashboard."""
 
-    def __new__(cls, name: str = "JobPilot"):
+    def __new__(cls, name: str = "JobPilot", *, data=None):
         if sys.platform != "win32":
-            return PosixDesktopInstance(name)
+            return PosixDesktopInstance(name, data=data)
         return super().__new__(cls)
 
-    def __init__(self, name: str = "JobPilot"):
+    def __init__(self, name: str = "JobPilot", *, data=None):
         from ctypes import wintypes
 
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -378,11 +466,16 @@ def show_dashboard(background: bool, data: Path, instance: DesktopInstance) -> N
 
 
 def diagnostic(paths: dict, data: Path) -> dict:
+    expected = service_identity.expected_identity(paths, data)
+    running = read_service_health() or {}
     return {
+        "expected_service": expected,
+        "running_service": running,
+        "compatibility_issues": service_identity.compatibility_issues(running, expected),
         "source_present": paths.get("bundled_service", False)
         or (Path(paths["source"]) / "jobpilot" / "service.py").is_file(),
         "python_present": Path(paths["python"]).is_file(),
-        "service_ready": endpoint_ready(SERVICE_URL, "/api/health", service=True),
+        "service_ready": not service_identity.compatibility_issues(running, expected),
         "data_directory": str(data),
         "startup": set_startup("status", paths["desktop_exe"]),
         "paths": paths,
@@ -490,7 +583,9 @@ def main() -> int:
                 url=url,
                 report_path=args.report,
                 show_dashboard=show_dashboard,
-                instance_factory=PosixDesktopInstance,
+                instance_factory=DesktopInstance
+                if sys.platform == "win32"
+                else PosixDesktopInstance,
                 timeout=args.verify_timeout,
             )
         except Exception as error:
@@ -512,6 +607,7 @@ def main() -> int:
         if not (args.startup or args.diagnose or args.service_only):
             instance = DesktopInstance()
             if not instance.owner:
+                ensure_services(paths, data)
                 instance.signal_open()
                 return 0
         if args.startup:

@@ -21,14 +21,29 @@ def verify_dashboard(*, url, report_path, show_dashboard, instance_factory, time
         "frozen": bool(getattr(sys, "frozen", False)),
         "executable": sys.executable,
     }
-    if sys.platform != "darwin":
+    if sys.platform not in {"darwin", "win32"}:
         result["error"] = "The Cocoa smoke test requires native macOS and a WindowServer"
         return result
 
     if timeout <= 0:
         raise ValueError("Dashboard verification timeout must be positive")
     import webview
-    from PyObjCTools import AppHelper
+
+    if sys.platform == "darwin":
+        from PyObjCTools import AppHelper
+    else:
+        import pystray
+    original_icon = None
+    trays = []
+    if sys.platform == "win32":
+        original_icon = pystray.Icon
+
+        def record_icon(*args, **kwargs):
+            tray = original_icon(*args, **kwargs)
+            trays.append(tray)
+            return tray
+
+        pystray.Icon = record_icon
 
     original_create = webview.create_window
     old_data = os.environ.get("JOBPILOT_DATA_DIR")
@@ -87,7 +102,25 @@ def verify_dashboard(*, url, report_path, show_dashboard, instance_factory, time
                     if not document["title"].startswith("JobPilot"):
                         raise RuntimeError("The loaded document is not the JobPilot dashboard")
                     result["loaded"] = True
-                    AppHelper.callAfter(quit_through_native_menu)
+                    if os.environ.get("JOBPILOT_NATIVE_SMOKE_ROOT"):
+                        from .native_acceptance import check_buttons
+
+                        result["handoff"] = check_buttons(window, url, timeout)
+                    if sys.platform == "darwin":
+                        AppHelper.callAfter(quit_through_native_menu)
+                    else:
+                        result["native_window"] = bool(window.native)
+                        result["main_thread"] = True
+                        deadline = time.monotonic() + 5
+                        while not trays and time.monotonic() < deadline:
+                            time.sleep(0.1)
+                        item = next(
+                            item
+                            for item in trays[0].menu.items
+                            if str(item.text).startswith("Quit dashboard")
+                        )
+                        item(trays[0])
+                        result["menu_dispatched"] = True
                     return
                 finished.wait(0.1)
             raise RuntimeError("The native dashboard did not connect to its local service")
@@ -134,6 +167,8 @@ def verify_dashboard(*, url, report_path, show_dashboard, instance_factory, time
         finished.set()
         timer.cancel()
         webview.create_window = original_create
+        if original_icon is not None:
+            pystray.Icon = original_icon
         if old_data is None:
             os.environ.pop("JOBPILOT_DATA_DIR", None)
         else:

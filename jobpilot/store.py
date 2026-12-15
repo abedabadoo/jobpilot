@@ -17,6 +17,7 @@ from .core import (
     parse_date,
     rank_key,
 )
+from .posting_identity import provider_identity
 
 
 class Store:
@@ -39,6 +40,11 @@ class Store:
             """)
             c.execute("INSERT OR IGNORE INTO job_id_sequence(id,highwater) VALUES(1,0)")
             self._preserve_job_ids(c)
+            for identity, job_id in c.execute(
+                "SELECT identity,job_id FROM removed_job_identities WHERE kind='url'"
+            ).fetchall():
+                if provider := provider_identity({"url": identity}):
+                    self._remember_removed(c, job_id, {("provider", provider)})
 
     @contextmanager
     def connect(self):
@@ -77,17 +83,44 @@ class Store:
             COALESCE((SELECT MAX(job_id) FROM removed_job_identities),0)) WHERE id=1""")
 
     @staticmethod
-    def _identity_keys(payload, canonical=None):
-        identities = {
-            ("url", canonical_url(payload[key]))
-            for key in ["url", "source_url", "apply_url"]
-            if payload.get(key)
+    def _known_urls(payload):
+        return {
+            canonical_url(value)
+            for value in [
+                *(payload.get("known_urls") or []),
+                *(payload.get(key) for key in ("url", "source_url", "apply_url")),
+            ]
+            if isinstance(value, str) and value.startswith(("http://", "https://"))
         }
+
+    @staticmethod
+    def _normalize_identity(payload):
+        identity = provider_identity(payload)
+        if identity:
+            payload["provider_identity"] = identity
+            if identity.startswith("greenhouse:"):
+                public_id = identity.rsplit(":", 1)[1]
+                previous = str(payload.get("requisition_id") or "")
+                if previous and previous != public_id:
+                    payload.setdefault("employer_requisition_id", previous)
+                payload["requisition_id"] = public_id
+        return payload
+
+    @staticmethod
+    def _identity_keys(payload, canonical=None):
+        urls = Store._known_urls(payload)
         if canonical:
-            identities.add(("url", canonical))
+            urls.add(canonical)
+        identities = {("url", url) for url in urls}
+        providers = {identity for url in urls if (identity := provider_identity({"url": url}))}
+        if identity := provider_identity(payload):
+            providers.add(identity)
+        identities.update(("provider", identity) for identity in providers)
         requisition = str(payload.get("requisition_id") or "").strip()
         company = str(payload.get("company") or "").strip().casefold()
-        if requisition and company:
+        # A public ATS identity is scoped to its board. Employer requisitions
+        # are only a fallback for sources without stronger provider identities.
+        if not providers and requisition and company:
             identities.add(
                 ("requisition", json.dumps([company, requisition], separators=(",", ":")))
             )
@@ -101,7 +134,7 @@ class Store:
         )
 
     def add_job(self, job):
-        payload = dict(job)
+        payload = self._normalize_identity(dict(job))
         url = canonical_url(payload.get("url", ""))
         if not url.startswith(("http://", "https://")):
             raise ValueError("A valid job URL is required.")
@@ -129,31 +162,10 @@ class Store:
                 # removed requisition. Retain only that minimal identity.
                 self._remember_removed(c, removed_id, identities)
                 return None
-            incoming_urls = {
-                canonical_url(payload[key])
-                for key in ["url", "source_url", "apply_url"]
-                if payload.get(key)
-            }
             for existing_id, raw in c.execute("SELECT id,payload FROM jobs"):
                 existing = json.loads(raw)
-                existing_urls = {
-                    canonical_url(existing[key])
-                    for key in ["url", "source_url", "apply_url"]
-                    if existing.get(key)
-                }
-                if incoming_urls & existing_urls:
+                if identities & self._identity_keys(existing):
                     return self._refresh(c, existing_id, existing, payload)
-            # Requisition links occasionally differ by source tracking URLs.
-            req = str(payload.get("requisition_id", "")).strip()
-            if req:
-                for existing_id, raw in c.execute("SELECT id,payload FROM jobs"):
-                    existing = json.loads(raw)
-                    if (
-                        existing.get("requisition_id") == req
-                        and existing.get("company", "").casefold()
-                        == payload.get("company", "").casefold()
-                    ):
-                        return self._refresh(c, existing_id, existing, payload)
             self._preserve_job_ids(c)
             next_id = c.execute("SELECT highwater+1 FROM job_id_sequence WHERE id=1").fetchone()[0]
             inserted = c.execute(
@@ -170,6 +182,11 @@ class Store:
             )
 
     def _refresh(self, connection, job_id, existing, incoming):
+        existing["known_urls"] = sorted(self._known_urls(existing) | self._known_urls(incoming))
+        for key in ("employer_requisition_id", "ats_board", "public_job_id"):
+            if not existing.get(key) and incoming.get(key):
+                existing[key] = incoming[key]
+        self._normalize_identity(existing)
         if incoming.get("source") == "email" and incoming.get("description_missing"):
             # A later digest must not downgrade verified text or reopen a
             # posting whose public source has confirmed it is closed.
@@ -179,6 +196,9 @@ class Store:
                 and not existing.get("description_missing")
                 and existing.get("source") != "email"
             ):
+                connection.execute(
+                    "UPDATE jobs SET payload=? WHERE id=?", (json.dumps(existing), job_id)
+                )
                 return self.decorate(job_id, existing)
         # Discovery can improve the exact requisition route even after a resume
         # has been prepared. State and receipt evidence remain authoritative.
@@ -269,6 +289,136 @@ class Store:
             existing["note"] = incoming.get("note", "")
         connection.execute("UPDATE jobs SET payload=? WHERE id=?", (json.dumps(existing), job_id))
         return self.decorate(job_id, existing)
+
+    @staticmethod
+    def _identity_priority(payload):
+        if payload.get("applied") or payload.get("status") in {
+            "applied",
+            "confirmed",
+            "manually_verified",
+            "completed",
+        }:
+            return 4
+        if Store._cleanup_protected(payload) or payload.get("uncertain"):
+            return 3
+        if payload.get("documents"):
+            return 2
+        return 1 if payload.get("attempts") else 0
+
+    def reconcile_job_identity(self, job_id, changes):
+        """Atomically enrich a researched job and collapse newly learned aliases.
+
+        Return the surviving decorated record (its ID may change), or None when
+        the learned identity belongs to removed history. Missing IDs raise KeyError.
+        Losing rows remain in the survivor's identity_merge_history; files are
+        never moved or deleted.
+        """
+        source_fields = {
+            "url",
+            "apply_url",
+            "source_url",
+            "title",
+            "company",
+            "location",
+            "description",
+            "description_missing",
+            "posted_at",
+            "valid_through",
+            "requisition_id",
+            "employer_requisition_id",
+            "provider_identity",
+            "ats_board",
+            "public_job_id",
+            "is_remote",
+            "posting_source",
+            "alert_research",
+            "needs_description_review",
+        }
+        with self.lock, self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            rows = {
+                i: (canonical, json.loads(raw))
+                for i, canonical, raw in c.execute("SELECT id,canonical,payload FROM jobs")
+            }
+            if job_id not in rows:
+                raise KeyError(job_id)
+            canonical, original = rows[job_id]
+            incoming = dict(changes)
+            incoming.pop("id", None)
+            if self._identity_priority(original):
+                incoming = {key: value for key, value in incoming.items() if key in source_fields}
+            candidate = self._normalize_identity({**original, **incoming})
+            candidate["known_urls"] = sorted(
+                self._known_urls(original) | self._known_urls(candidate)
+            )
+            identities = self._identity_keys(candidate, canonical)
+            for kind, identity in identities:
+                removed = c.execute(
+                    "SELECT job_id FROM removed_job_identities WHERE kind=? AND identity=?",
+                    (kind, identity),
+                ).fetchone()
+                if removed:
+                    self._remember_removed(c, removed[0], identities)
+                    self._preserve_job_ids(c)
+                    c.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+                    return None
+            matched = {job_id}
+            while True:
+                more = {
+                    i
+                    for i, (url, payload) in rows.items()
+                    if i not in matched and identities & self._identity_keys(payload, url)
+                }
+                if not more:
+                    break
+                matched.update(more)
+                for i in more:
+                    identities.update(self._identity_keys(rows[i][1], rows[i][0]))
+            survivor_id = max(matched, key=lambda i: (self._identity_priority(rows[i][1]), -i))
+            survivor = dict(candidate if survivor_id == job_id else rows[survivor_id][1])
+            aliases = set(self._known_urls(candidate))
+            history = list(survivor.get("identity_merge_history") or [])
+            for i in sorted(matched):
+                aliases.update(self._known_urls(rows[i][1]))
+                if i != survivor_id:
+                    history.append(
+                        {
+                            "job_id": i,
+                            "canonical": rows[i][0],
+                            "payload": rows[i][1],
+                            "merged_at": self.now(),
+                        }
+                    )
+            # Preserve completed/active workflow fields; fill only source facts
+            # that are absent or were explicitly marked incomplete.
+            if survivor_id != job_id:
+                for key in source_fields:
+                    if key in {"url", "source_url", "apply_url", "provider_identity"}:
+                        continue
+                    value = candidate.get(key)
+                    if value is not None and (
+                        not survivor.get(key)
+                        or key == "alert_research"
+                        or (key == "description" and survivor.get("description_missing"))
+                    ):
+                        survivor[key] = value
+                if not survivor.get("apply_url") and candidate.get("apply_url"):
+                    survivor["apply_url"] = candidate["apply_url"]
+                if survivor.get("description") and not candidate.get("description_missing", True):
+                    survivor["description_missing"] = False
+            survivor["known_urls"] = sorted(aliases)
+            if history:
+                survivor["identity_merge_history"] = history
+            survivor["updated_at"] = self.now()
+            self._normalize_identity(survivor)
+            # Serialize before writes; SQLite rollback also protects any future
+            # writes added to this transaction.
+            serialized = json.dumps(survivor)
+            self._preserve_job_ids(c)
+            for duplicate_id in matched - {survivor_id}:
+                c.execute("DELETE FROM jobs WHERE id=?", (duplicate_id,))
+            c.execute("UPDATE jobs SET payload=? WHERE id=?", (serialized, survivor_id))
+            return self.decorate(survivor_id, survivor)
 
     def decorate(self, job_id, payload):
         p = dict(payload, id=job_id)
@@ -385,7 +535,7 @@ class Store:
         except ValueError:
             return ""
 
-    def add_problem(self, message, *, category="worker", job=None, url=None):
+    def add_problem(self, message, *, category="worker", job=None, url=None, source=None):
         job = job or {}
         payload = {
             "message": str(message)[:600],
@@ -396,16 +546,60 @@ class Store:
             "resolved": False,
             "category": category,
         }
+        if source:
+            payload["source"] = self._problem_source(source)
         with self.lock, self.connect() as c:
             for problem_id, raw in c.execute("SELECT id,payload FROM problems ORDER BY id DESC"):
                 previous = json.loads(raw)
                 if not previous.get("resolved") and all(
-                    previous.get(key) == payload[key]
-                    for key in ["message", "title", "company", "url", "category"]
+                    previous.get(key) == payload.get(key)
+                    for key in ["message", "title", "company", "url", "category", "source"]
                 ):
                     return {**previous, "id": problem_id}
             result = c.execute("INSERT INTO problems(payload) VALUES(?)", (json.dumps(payload),))
             return {**payload, "id": result.lastrowid}
+
+    @staticmethod
+    def _problem_source(source):
+        value = str(source or "").strip().casefold()
+        return "email" if value in {"email", "gmail"} else value
+
+    def resolve_source_problems(self, source, *, category="search"):
+        """Resolve only outstanding Problems belonging to a recovered source/category."""
+        normalized = self._problem_source(source)
+        if not normalized:
+            return 0
+        prefixes = {normalized}
+        if normalized == "email":
+            prefixes.add("gmail")
+        count = 0
+        with self.lock, self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            for problem_id, raw in c.execute("SELECT id,payload FROM problems").fetchall():
+                payload = json.loads(raw)
+                if payload.get("resolved") or payload.get("category") != category:
+                    continue
+                recorded = payload.get("source")
+                message = str(payload.get("message") or "").strip().casefold()
+                matches = (
+                    self._problem_source(recorded) == normalized
+                    if recorded
+                    else any(
+                        message.startswith(prefix + separator)
+                        for prefix in prefixes
+                        for separator in (" ", ":")
+                    )
+                )
+                if matches:
+                    payload.update(
+                        resolved=True, resolved_at=self.now(), resolution="source_recovered"
+                    )
+                    c.execute(
+                        "UPDATE problems SET payload=? WHERE id=?",
+                        (json.dumps(payload), problem_id),
+                    )
+                    count += 1
+        return count
 
     def problems(self):
         with self.lock, self.connect() as c:

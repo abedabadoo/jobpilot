@@ -127,7 +127,7 @@ class WorkflowDesktopTests(unittest.TestCase):
         w.job.setPlainText("Different position at New Company")
         self.assertIn("outdated", w.cover_status.text().lower())
 
-    def test_concurrent_workspace_save_failure_revokes_export(self):
+    def test_concurrent_workspace_save_failure_preserves_checked_document_recovery(self):
         w = self.window
         w.result = {
             "status": "ready",
@@ -143,7 +143,9 @@ class WorkflowDesktopTests(unittest.TestCase):
             side_effect=ValueError("Workspace changed elsewhere"),
         ):
             self.assertFalse(w.save_workspace())
-        self.assertFalse(w._can_export())
+        self.assertTrue(w._can_export())
+        self.assertTrue(w.export_button.isEnabled())
+        self.assertIsNotNone(w.run_dir)
         self.assertIn("changed elsewhere", w.status.text())
 
     def test_modified_letter_is_not_reported_as_checked(self):

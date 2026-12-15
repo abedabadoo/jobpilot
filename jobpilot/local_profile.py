@@ -124,6 +124,7 @@ def read_local_profile(master_dir: Path) -> dict | None:
         start, end = _dates(role.get("dates"))
         experience.append(
             {
+                "source_role_id": str(role.get("id") or ""),
                 "company": str(role["company"]),
                 "title": str(role["title"]),
                 "start": start,
@@ -175,6 +176,165 @@ def read_local_profile(master_dir: Path) -> dict | None:
     }
 
 
+def profile_source_status(master_dir: Path) -> dict:
+    """Describe rejected sources rather than silently hiding synchronization."""
+    from resumeforge.models import Profile
+    from resumeforge.profile_sync import profile_revision
+
+    root = Path(master_dir)
+    draft_path = root / "draft.json"
+    canonical = root / "source-profile.json"
+    result = {"source_path": str(canonical if canonical.is_file() else draft_path)}
+    try:
+        if draft_path.is_symlink() or not draft_path.is_file():
+            return {
+                **result,
+                "status": "not_connected",
+                "notice": "Open and save your ResumeForge source profile to connect it.",
+            }
+        draft = json.loads(draft_path.read_text(encoding="utf-8"))
+        if draft.get("profile_sync"):
+            return {
+                **result,
+                "status": "wrong_workspace",
+                "notice": "This is a tailored application workspace. Select the master source profile instead.",
+            }
+        profile = Profile.model_validate(draft["profile"])
+        result["source_roles"] = [
+            {"id": r.id, "company": r.company, "title": r.title, "evidence_count": len(r.bullets)}
+            for r in profile.roles
+        ]
+        if canonical.is_file():
+            if canonical.is_symlink():
+                raise ValueError("redirected source")
+            record = json.loads(canonical.read_text(encoding="utf-8"))
+            if record.get("revision") != profile_revision(record.get("profile", {})):
+                raise ValueError("invalid source checksum")
+            if record["revision"] != profile_revision(profile.model_dump()):
+                return {
+                    **result,
+                    "status": "source_mismatch",
+                    "notice": "The master draft and canonical source contain different changes. Review the source profile before synchronizing.",
+                }
+        return {**result, "status": "ready"}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {
+            **result,
+            "status": "unreadable_source",
+            "notice": "The source profile could not be read. Open ResumeForge to review it or restore a profile backup.",
+        }
+
+
+def conflict_id(item):
+    from resumeforge.profile_sync import revision
+
+    return revision(item)[:20]
+
+
+def sync_status(store):
+    sync = store.get("resumeforge_profile_sync", {}) or {}
+    visible = {
+        k: sync[k]
+        for k in (
+            "status",
+            "source_path",
+            "last_synced_at",
+            "source_revision",
+            "notice",
+            "source_roles",
+        )
+        if k in sync
+    }
+    visible["conflicts"] = [{**item, "id": conflict_id(item)} for item in sync.get("conflicts", [])]
+    return visible
+
+
+def resolve_profile_conflict(store, revision, identifier, choice):
+    import copy
+
+    sync = copy.deepcopy(store.get("resumeforge_profile_sync", {}) or {})
+    if revision != sync.get("source_revision"):
+        raise ValueError("The source changed. Sync again before resolving this conflict.")
+    selected = next(
+        (item for item in sync.get("conflicts", []) if conflict_id(item) == identifier), None
+    )
+    if selected is None or choice not in {"source", "local"}:
+        raise ValueError("Choose an available conflict and which version to keep.")
+    profile = copy.deepcopy(store.get("profile", {}))
+    if choice == "source":
+        current = profile
+        path = selected["path"]
+        for index, part in enumerate(path):
+            final = index == len(path) - 1
+            if isinstance(current, dict):
+                if final:
+                    if selected.get("source_deleted"):
+                        current.pop(part, None)
+                    else:
+                        current[part] = copy.deepcopy(selected["source"])
+                else:
+                    current = current[part]
+            elif isinstance(current, list):
+
+                def marker(row):
+                    return str(
+                        row.get("id")
+                        or row.get("source_role_id")
+                        or row.get("company")
+                        or row.get("institution")
+                    )
+
+                position = next(
+                    (i for i, row in enumerate(current) if marker(row) == str(part)), None
+                )
+                if final:
+                    if position is not None:
+                        if selected.get("source_deleted"):
+                            current.pop(position)
+                        else:
+                            current[position] = copy.deepcopy(selected["source"])
+                    elif not selected.get("source_deleted"):
+                        value = copy.deepcopy(selected["source"])
+                        source_rows = (
+                            sync.get("baseline", {}).get(path[0], []) if index == 1 else []
+                        )
+                        source_pos = next(
+                            (i for i, row in enumerate(source_rows) if marker(row) == str(part)),
+                            len(source_rows),
+                        )
+                        target = len(current)
+                        for neighbor in source_rows[source_pos + 1 :]:
+                            found = next(
+                                (
+                                    i
+                                    for i, row in enumerate(current)
+                                    if marker(row) == marker(neighbor)
+                                ),
+                                None,
+                            )
+                            if found is not None:
+                                target = found
+                                break
+                        current.insert(target, value)
+                elif position is None:
+                    raise ValueError("This record changed. Sync again before resolving it.")
+                else:
+                    current = current[position]
+            else:
+                raise ValueError("This profile field changed. Sync again before resolving it.")
+        store.set("profile", profile)
+        store.set("fit_scoring_signature", "")
+    sync["conflicts"] = [
+        item for item in sync.get("conflicts", []) if conflict_id(item) != identifier
+    ]
+    sync["conflicting_fields"] = sorted({item["path"][0] for item in sync["conflicts"]})
+    sync["status"] = "conflict" if sync["conflicts"] else "current"
+    if not sync["conflicts"]:
+        sync.pop("notice", None)
+    store.set("resumeforge_profile_sync", sync)
+    return sync_status(store)
+
+
 def adopt_local_profile(store, master_dir: Path, score_job, settings: dict) -> bool:
     """Import source changes without replacing local edits, then rescore safely."""
     current = store.get("profile", {})
@@ -182,6 +342,16 @@ def adopt_local_profile(store, master_dir: Path, score_job, settings: dict) -> b
         return False
     candidate = read_local_profile(master_dir)
     if candidate is None:
+        previous = store.get("resumeforge_profile_sync", {}) or {}
+        status = profile_source_status(master_dir)
+        if status["status"] == "ready":
+            status.update(
+                status="needs_review",
+                notice="Review the applicant details in the source profile before syncing with JobPilot.",
+            )
+        updated = {**previous, **status}
+        if updated != previous:
+            store.set("resumeforge_profile_sync", updated)
         return False
     import copy
 
@@ -198,34 +368,65 @@ def adopt_local_profile(store, master_dir: Path, score_job, settings: dict) -> b
             != re.sub(r"[^a-z0-9]", "", candidate["name"].casefold())
             or not isinstance(current.get("experience"), list)
         ):
+            store.set(
+                "resumeforge_profile_sync",
+                {
+                    **sync,
+                    **profile_source_status(master_dir),
+                    "status": "identity_mismatch",
+                    "notice": "JobPilot and ResumeForge contain different applicant details. Review both profiles before syncing.",
+                },
+            )
             return False
-        baseline = sync.get("baseline")
-        if isinstance(baseline, dict):
-            candidate = copy.deepcopy(current)
-            for key, value in source.items():
-                if current.get(key) == baseline.get(key):
-                    candidate[key] = value
-                elif current.get(key) != value and (
-                    baseline.get(key) != value or key in sync.get("conflicting_fields", [])
+        from resumeforge.profile_merge import merge_profiles
+
+        candidate, conflict_details = merge_profiles(
+            current, sync.get("baseline"), source, unresolved=sync.get("conflicts", [])
+        )
+        if sync.get("version", 1) < 2 and "experience" in sync.get("conflicting_fields", []):
+            # Legacy whole-history conflicts did not distinguish a blocked new
+            # employer from an intentional removal. Make that choice visible.
+            for role in source["experience"]:
+                if not any(
+                    r.get("company") == role["company"] and r.get("title") == role["title"]
+                    for r in candidate["experience"]
                 ):
-                    conflicts.append(key)
-        else:
-            # One-time compatibility adoption for personalized pre-sync data.
-            # Keep its custom fields and richer facts. This inspection is
-            # recorded even if WhiteDog is already present or later deleted.
-            candidate = copy.deepcopy(current)
+                    conflict_details.append(
+                        {
+                            "path": [
+                                "experience",
+                                str(role.get("source_role_id") or role["company"]),
+                            ],
+                            "field": "employment",
+                            "local": None,
+                            "source": role,
+                            "local_deleted": True,
+                            "source_deleted": False,
+                            "reason": "This source employer was absent during an older whole-history conflict. Add it or keep it removed.",
+                        }
+                    )
+        conflicts = sorted({item["path"][0] for item in conflict_details})
+    else:
+        conflict_details = []
+    from datetime import datetime, timezone
 
-            def is_whitedog(role):
-                return isinstance(role, dict) and "whitedog" in re.sub(
-                    r"[^a-z0-9]", "", str(role.get("company", "")).casefold()
-                )
-
-            if not any(is_whitedog(role) for role in current["experience"]):
-                additions = [role for role in source["experience"] if is_whitedog(role)]
-                candidate["experience"] = [*additions, *current["experience"]]
-            conflicts = [key for key, value in source.items() if candidate.get(key) != value]
     metadata = {
-        "version": 1,
+        "version": 2,
+        "last_synced_at": (
+            (sync.get("last_synced_at") or datetime.now(timezone.utc).isoformat())
+            if candidate == current and sync.get("source_revision") == revision(source)
+            else datetime.now(timezone.utc).isoformat()
+        ),
+        "conflicts": conflict_details,
+        "source_roles": [
+            {
+                "id": r.get("source_role_id"),
+                "company": r["company"],
+                "title": r["title"],
+                "evidence_count": len(r.get("facts", [])),
+            }
+            for r in source["experience"]
+        ],
         "source_path": str((Path(master_dir) / "source-profile.json").resolve()),
         "source_revision": revision(source),
         "baseline": source,
@@ -255,7 +456,7 @@ def adopt_local_profile(store, master_dir: Path, score_job, settings: dict) -> b
             "submitting",
         }:
             continue
-        if job.get("applied") or job.get("documents"):
+        if job.get("applied") or job.get("status") == "applied":
             continue
         fit = score_job(job, candidate, settings)
         changes = {"fit": fit}

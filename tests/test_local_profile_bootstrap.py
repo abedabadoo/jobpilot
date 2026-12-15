@@ -214,3 +214,38 @@ def test_local_deletion_survives_source_change_with_conflict_notice(tmp_path):
     assert "experience" in store.values["resumeforge_profile_sync"]["conflicting_fields"]
     assert not adopt_local_profile(store, master, lambda *_: 80, {})
     assert store.values["resumeforge_profile_sync"]["status"] == "conflict"
+
+
+def test_new_employer_sync_is_independent_of_an_existing_local_edit(tmp_path):
+    master = _draft(tmp_path)
+    store = ProfileStore()
+    assert adopt_local_profile(store, master, lambda *_: 80, {})
+    store.values["profile"]["experience"][0]["facts"][0]["text"] = "My local verified wording."
+    source = json.loads((master / "draft.json").read_text(encoding="utf-8"))
+    source["profile"]["roles"].insert(
+        0,
+        {
+            "id": "new-employer",
+            "company": "Current Example Employer",
+            "title": "Analyst",
+            "dates": "September 2026 - Present",
+            "bullets": [
+                {
+                    "id": "current-work",
+                    "text": "Investigate alerts and communicate findings to customers.",
+                }
+            ],
+        },
+    )
+    source["profile"]["roles"][1]["bullets"].append(
+        {"id": "new-proof", "text": "New source evidence under the existing employer."}
+    )
+    (master / "draft.json").write_text(json.dumps(source), encoding="utf-8")
+    assert adopt_local_profile(store, master, lambda *_: 85, {})
+    roles = store.values["profile"]["experience"]
+    assert roles[0]["company"] == "Current Example Employer"
+    assert any(f["text"] == "My local verified wording." for f in roles[1]["facts"])
+    assert any(
+        f["text"] == "New source evidence under the existing employer." for f in roles[1]["facts"]
+    )
+    assert store.values["resumeforge_profile_sync"]["last_synced_at"]

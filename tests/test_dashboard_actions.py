@@ -152,6 +152,10 @@ def dashboard():
                     if status == 200
                     else {"detail": "This document could not be opened. Download it instead."}
                 )
+            elif path == "/api/profile/sync/resolve":
+                state["profile_sync"]["conflicts"] = []
+                state["profile_sync"]["status"] = "current"
+                result = {"ok": True, "sync": copy.deepcopy(state["profile_sync"])}
             else:
                 result = {"ok": True}
         else:
@@ -187,6 +191,28 @@ def dashboard():
             server.shutdown()
             server.server_close()
         assert not errors, errors
+
+
+def test_profile_conflict_choice_updates_dialog_without_waiting_for_poll(dashboard):
+    page = dashboard["page"]
+    dashboard["state"]["profile_sync"] = {
+        "status": "conflict",
+        "source_revision": "source-revision",
+        "source_path": "/source/workspace",
+        "conflicts": [{"id": "conflict-id", "local": "Old wording", "source": "New wording"}],
+    }
+    page.get_by_role("button", name="Profile & experience", exact=True).click()
+    page.get_by_role("button", name="Review conflicts", exact=True).click()
+    page.get_by_role("button", name="Use ResumeForge version", exact=True).click()
+    expect(page.get_by_text("No unresolved source changes.", exact=True)).to_be_visible()
+    assert (
+        "/api/profile/sync/resolve",
+        {
+            "revision": "source-revision",
+            "id": "conflict-id",
+            "choice": "source",
+        },
+    ) in dashboard["calls"]
 
 
 def test_resolving_problem_updates_immediately_and_ignores_stale_background_poll(dashboard):

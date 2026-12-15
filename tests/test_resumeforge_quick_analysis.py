@@ -320,3 +320,61 @@ class EligibilityBoundaryTests(unittest.TestCase):
         rows = analyze(job)
         self.assertTrue(any(r["category"] == "schedule" for r in rows), rows)
         self.assertFalse(any(r["resume_priority"] for r in rows), rows)
+
+
+def test_quick_omits_catchall_duties_but_keeps_explicit_work():
+    rows = analyze(
+        "Responsibilities\nPerform other duties as assigned.\nComplete additional tasks as needed.\nClean kitchen surfaces and restock supplies."
+    )
+    assert rows
+    assert not any(
+        "assigned" in row["term"].lower() or "additional tasks" in row["term"].lower()
+        for row in rows
+    )
+    assert any("Cleaning" in row["term"] for row in rows)
+
+
+def test_quick_recognizes_dishwashing_actions_without_claiming_security_data_cleaning():
+    profile = sample_profile()
+    profile.roles[0].bullets = [
+        Bullet(
+            id="data",
+            text="Cleaned customer records and security data for audit reporting.",
+        )
+    ]
+    rows = analyze(
+        "Responsibilities\nWash dishes and utensils. Rinse and stack clean plates. Load and unload dishwashers.",
+        profile,
+    )
+    assert rows
+    assert all(
+        row["evidence_classification"] == "missing" for row in rows if row["resume_priority"]
+    )
+    assert all(
+        quote
+        in "Wash dishes and utensils. Rinse and stack clean plates. Load and unload dishwashers."
+        for row in rows
+        for quote in row["source_quotes"]
+    )
+
+
+def test_semantic_extraction_keeps_named_duties_and_discards_catchall_objects():
+    from resumeforge.requirement_extraction import _focused_phrases
+
+    assert _focused_phrases("Perform other duties as assigned.") == []
+    assert _focused_phrases("Complete additional tasks as needed.") == []
+    assert _focused_phrases("Wash dishes and utensils.") == ["dishes and utensils"]
+    assert _focused_phrases("Maintain security monitoring systems.") == [
+        "security monitoring systems"
+    ]
+
+
+def test_plain_attention_and_reliability_requirements_are_extracted():
+    from resumeforge.quick_analysis import analyze_quick
+
+    rows = analyze_quick(
+        sample_profile(),
+        "Attention to detail and reliability required.\nTeamwork and organization are essential.",
+    )
+    row = next(r for r in rows if r["term"] == "Organization, reliability and attention to detail")
+    assert row["resume_priority"] and row["evidence_ids"]

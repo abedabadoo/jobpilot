@@ -297,14 +297,17 @@ def test_quick_model_adds_checked_plain_rewrite_in_one_bounded_call(source, tmp_
     )
     with patch(
         "resumeforge.planning.call_json",
-        return_value=Plan(candidates=[candidate]).model_dump(),
+        return_value={
+            "rewrites": [{"evidence_id": candidate.evidence_ids[0], "text": candidate.text}]
+        },
     ) as call:
         result = run(request, tmp_path)
     assert result["status"] == "ready"
     text = (tmp_path / "selected.json").read_text()
     assert "Managed the security investigation queue" in text
     assert call.call_count == 1
-    assert call.call_args.kwargs["max_tokens"] == 1200
+    assert call.call_args.kwargs["max_tokens"] <= 900
+    assert call.call_args.args[0].timeout_seconds <= 90
     assert call.call_args.kwargs["local_only"] is True
     assert call.call_args.kwargs["max_attempts"] == 1
 
@@ -330,7 +333,9 @@ def test_quick_model_cannot_replace_security_history_with_posting_duties(source,
     )
     with patch(
         "resumeforge.planning.call_json",
-        return_value=Plan(candidates=[candidate]).model_dump(),
+        return_value={
+            "rewrites": [{"evidence_id": candidate.evidence_ids[0], "text": candidate.text}]
+        },
     ):
         result = run(request, tmp_path)
     assert result["status"] == "ready"  # Safe source fallback remains available.
@@ -415,7 +420,9 @@ def test_model_cannot_change_subject_negation_or_action_objects(source, tmp_path
     request.settings.model = "sample-local"
     with patch(
         "resumeforge.planning.call_json",
-        return_value=Plan(candidates=[candidate]).model_dump(),
+        return_value={
+            "rewrites": [{"evidence_id": candidate.evidence_ids[0], "text": candidate.text}]
+        },
     ):
         result = run(request, tmp_path)
     assert result["status"] == "ready"
@@ -492,3 +499,143 @@ def test_observed_work_does_not_become_applicant_skills(source):
         0
     ].text = "Observed colleagues who documented records and answered customer questions."
     assert _transferable_labels(source) == []
+
+
+def test_quick_uses_six_to_nine_supported_bullets_when_relevant_facts_are_available(
+    source, tmp_path
+):
+    from resumeforge.models import Bullet
+
+    source.roles[0].bullets = [
+        Bullet(id=f"current-{i}", text=text)
+        for i, text in enumerate(
+            [
+                "Recorded investigation findings for customers.",
+                "Coordinated customer handoffs and completed shift checklists.",
+                "Prioritized requests and communicated updates to customers.",
+                "Configured AWS IAM security controls.",
+            ]
+        )
+    ]
+    source.roles[1].bullets = [
+        Bullet(id=f"shop-{i}", text=text)
+        for i, text in enumerate(
+            [
+                "Answered customer questions and scheduled appointments.",
+                "Maintained accurate customer booking records.",
+                "Cleaned work areas and restocked supplies before closing.",
+                "Resolved customer concerns and communicated issues to management.",
+            ]
+        )
+    ]
+    original = source.model_dump()
+    request = quick_request(source)
+    request.job_description += (
+        "\nMaintain accurate booking records. Complete shift checklists and coordinate handoffs."
+    )
+    result = run(request, tmp_path)
+    selected = json.loads((tmp_path / "selected.json").read_text())
+    assert result["status"] == "ready" and result["report"]["geometry_passed"]
+    assert 6 <= len(selected) <= 9
+    assert len({row["slot_id"] for row in selected}) == len(selected)
+    assert not any("AWS" in row["text"] for row in selected)
+    assert any("Cleaned work areas" in row["text"] for row in selected)
+    assert all(len(row["text"].split()) >= 5 for row in selected)
+    with pdfplumber.open(tmp_path / "resume.pdf") as pdf:
+        assert len(pdf.pages) == 1
+        text = pdf.pages[0].extract_text()
+    assert "Interests:" in text and "Sewing, hiking" in text
+    assert "September 2026" in text and "Fashion Design" in text
+    assert source.model_dump() == original
+
+
+def test_quick_extracts_plain_administrative_actions_without_touching_actor_or_metric_scope():
+    from resumeforge.quick_workflow import source_sentences
+
+    source = "Maintained security monitoring; processed customer requests and prepared clear shift handoff records."
+    alternatives = source_sentences(source)
+    assert "Processed customer requests." in alternatives
+    assert "Prepared clear shift handoff records." in alternatives
+    qualified = "Observed colleagues who processed customer requests and prepared handoff records."
+    assert source_sentences(qualified) == [qualified]
+    quantified = "Maintained security monitoring; processed 127 customer requests."
+    assert "Processed 127 customer requests." not in source_sentences(quantified)
+
+
+def test_quick_uses_compact_evidence_contract_and_records_stage_timings(source, tmp_path):
+    request = quick_request(source)
+    request.settings.provider = "ollama"
+    request.settings.model = "sample-local"
+    request.settings.timeout_seconds = 600
+    with patch("resumeforge.planning.call_json", return_value={"rewrites": []}) as call:
+        result = run(request, tmp_path)
+    schema = call.call_args.args[3]
+    assert set(schema["properties"]) == {"rewrites"}
+    assert call.call_args.args[0].timeout_seconds == 90
+    assert result["report"]["generation_timing"]["total_seconds"] >= 0
+    assert result["report"]["generation_timing"]["stages"]
+    assert json.loads((tmp_path / "run-metrics.json").read_text())["completed"] is True
+
+
+def test_non_it_resume_keeps_substantial_transferable_work_from_technical_roles(source, tmp_path):
+    from resumeforge.models import Bullet
+
+    source.roles[0].bullets = [
+        Bullet(id="current-" + str(i), text=t)
+        for i, t in enumerate(
+            [
+                "Investigate security incidents and coordinate escalation with customers.",
+                "Communicate actionable findings to analysts, teams, and customers.",
+                "Document investigation findings and recommended actions for reporting.",
+                "Coordinate information sharing and shift handoffs.",
+            ]
+        )
+    ]
+    source.roles[1].title = "Security Engineer"
+    source.roles[1].bullets = [
+        Bullet(id="prior-" + str(i), text=t)
+        for i, t in enumerate(
+            [
+                "Completed ISO 27001 internal audits across 100 security controls.",
+                "Managed SOC 2 and ISO 27001 evidence operations and remediation tracking.",
+                "Built structured tracking workflows for vulnerability reports and bug bounty submissions.",
+                "Answered security questionnaires for enterprise customers.",
+            ]
+        )
+    ]
+    request = quick_request(source)
+    request.job_description = "Studio Assistant at Sample Studio\nAssist customers, organize records, communicate with the team and prioritize requests. Attention to detail and reliability required."
+    result = run(request, tmp_path)
+    selected = json.loads((tmp_path / "selected.json").read_text())
+    assert result["status"] == "ready"
+    assert len(selected) >= 6
+    assert {c["role_id"] for c in selected} == {"current", "shop"}
+    assert any(
+        "evidence operations" in c["text"]
+        or "structured tracking" in c["text"]
+        or "audits" in c["text"]
+        for c in selected
+    )
+
+
+def test_supported_plain_variants_preserve_security_scope_without_acronym_padding():
+    from resumeforge.quick_workflow import source_sentences
+
+    cases = [
+        (
+            "Run SOC 2 Type II and ISO 27001 evidence operations, remediating controls across access reviews and AWS configuration.",
+            "Managed security compliance evidence and remediated controls.",
+        ),
+        (
+            "Automated weekly vulnerability scan uploads to Drata to support SOC 2 Type II evidence continuity.",
+            "Automated recurring security scan uploads to support compliance recordkeeping.",
+        ),
+        (
+            "Drove the annual ISO 27001 internal audit across 127 controls to zero nonconformities.",
+            "Conducted an internal security audit across compliance controls.",
+        ),
+    ]
+    for original, plain in cases:
+        assert plain in source_sentences(original)
+        assert plain not in source_sentences("Observed colleagues who " + original.lower())
+        assert plain not in source_sentences("Did not " + original.lower())

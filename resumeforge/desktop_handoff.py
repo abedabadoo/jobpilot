@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import getpass
-from hashlib import sha256
 import json
-from pathlib import Path
+import os
 import re
 import sys
+from hashlib import sha256
+from pathlib import Path
 
 from PySide6.QtCore import QObject
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -44,6 +45,22 @@ def request_workspace(channel: str, workspace: Path) -> tuple[bool, str] | None:
         return False, "The open ResumeForge editor sent an invalid response."
 
 
+def editor_status(channel: str) -> dict | None:
+    socket = QLocalSocket()
+    socket.connectToServer(socket_name(channel))
+    if not socket.waitForConnected(400):
+        return None
+    socket.write(b'{"action":"status"}\n')
+    socket.flush()
+    if not socket.waitForReadyRead(1500) and not socket.bytesAvailable():
+        return None
+    try:
+        response = json.loads(bytes(socket.readAll()).decode("utf-8"))
+        return response if response.get("ok") is True else None
+    except (ValueError, UnicodeError, TypeError):
+        return None
+
+
 class EditorHandoff(QObject):
     def __init__(self, channel: str, role_root: Path, master: Path, open_workspace):
         super().__init__()
@@ -76,14 +93,23 @@ class EditorHandoff(QObject):
 
     def _allowed_workspace(self, value: str) -> Path:
         raw = Path(value)
-        if not raw.is_absolute() or raw.is_symlink() or (raw / "draft.json").is_symlink():
+        if (
+            not raw.is_absolute()
+            or raw.is_symlink()
+            or (raw / "draft.json").is_symlink()
+        ):
             raise ValueError("The requested role workspace is invalid.")
         workspace = raw.resolve()
-        role = (
-            workspace.parent == self.role_root
-            and bool(re.fullmatch(r"job-[1-9][0-9]*-[0-9a-f]{12}|manual-(?:current|[0-9a-f]{32})", workspace.name))
+        role = workspace.parent == self.role_root and bool(
+            re.fullmatch(
+                r"job-[1-9][0-9]*-[0-9a-f]{12}|manual-(?:current|[0-9a-f]{32})",
+                workspace.name,
+            )
         )
-        if not (role or workspace == self.master) or not (workspace / "draft.json").is_file():
+        if (
+            not (role or workspace == self.master)
+            or not (workspace / "draft.json").is_file()
+        ):
             raise ValueError("Open a saved JobPilot role or your ResumeForge profile.")
         return workspace
 
@@ -97,9 +123,24 @@ class EditorHandoff(QObject):
         else:
             try:
                 request = json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
+                if request.get("action") == "status":
+                    window = getattr(self.open_workspace, "__self__", None)
+                    result = {
+                        "ok": True,
+                        "pid": os.getpid(),
+                        "workspace": str(getattr(window, "data_dir", "")),
+                        "busy": getattr(window, "worker", None) is not None,
+                    }
+                    socket.write(json.dumps(result).encode("utf-8"))
+                    socket.flush()
+                    socket.disconnectFromServer()
+                    return
                 workspace = self._allowed_workspace(request["workspace"])
                 accepted = self.open_workspace(workspace)
-                result = {"ok": bool(accepted), "error": "" if accepted else "Could not switch roles."}
+                result = {
+                    "ok": bool(accepted),
+                    "error": "" if accepted else "Could not switch roles.",
+                }
             except (UnicodeError, ValueError, KeyError, TypeError) as exc:
                 result = {"ok": False, "error": str(exc)}
         socket.write(json.dumps(result).encode("utf-8"))

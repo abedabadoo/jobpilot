@@ -377,7 +377,7 @@ def test_source_refresh_preserves_role_edits_and_invalidates_documents(tmp_path)
     assert refreshed["profile_sync"]["source_revision"]
 
 
-def test_source_conflict_keeps_tailored_profile_and_reports_notice(tmp_path):
+def test_independent_source_addition_merges_while_preserving_local_wording(tmp_path):
     master = tmp_path / "master"
     original = master_draft(master)
     data = tmp_path / "data"
@@ -391,9 +391,9 @@ def test_source_conflict_keeps_tailored_profile_and_reports_notice(tmp_path):
     (master / "draft.json").write_text(json.dumps(original))
     bridge.prepare_workspace(data, role(), master_dir=master)
     conflicted = json.loads(path.read_text(encoding="utf-8"))
-    assert conflicted["profile"] == local["profile"]
-    assert conflicted["profile_sync"]["status"] == "conflict"
-    assert "notice" in conflicted["profile_sync"]
+    assert conflicted["profile"]["roles"][0]["bullets"][0]["text"] == "A verified per-job edit."
+    assert conflicted["profile"]["skills"] == ["Master addition"]
+    assert conflicted["profile_sync"]["status"] == "current"
     assert conflicted["last_run"] is None
 
 
@@ -544,6 +544,7 @@ def test_reopening_same_source_conflict_keeps_reviewed_local_run(tmp_path, manua
     local = json.loads(path.read_text(encoding="utf-8"))
     local["profile"]["roles"][0]["bullets"][0]["text"] = "An intentional local edit."
     path.write_text(json.dumps(local), encoding="utf-8")
+    original["profile"]["roles"][0]["bullets"][0]["text"] = "A different verified source edit."
     original["profile"]["skills"] = ["Updated verified source"]
     (master / "draft.json").write_text(json.dumps(original), encoding="utf-8")
     reopen()
