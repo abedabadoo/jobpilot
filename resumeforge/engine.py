@@ -10,7 +10,7 @@ from typing import Callable
 
 from .models import Candidate, Evidence, Plan, Profile, RunRequest, Template
 from .layout import Typesetter, clean
-from .planning import build_plan, keyword_matches, selected_skills, review_content
+from .planning import build_plan, selected_skills, review_content
 
 
 def merge_plans(old: Plan, new: Plan) -> Plan:
@@ -53,6 +53,9 @@ def run(request: RunRequest, directory: Path, progress: Callable[[str], None] | 
     from .planning import CALLS
     token=CALLS.set([])
     try:
+        if request.settings.workflow_mode == "quick-part-time":
+            from .quick_workflow import run_quick
+            return run_quick(request, directory, progress)
         return _run(request,directory,progress)
     finally:
         CALLS.reset(token)
@@ -134,7 +137,7 @@ def _fit_reconciled_skills(typesetter, profile, plan, initial_skills, required_s
                 # skill scores to break ties, not visual spacing tricks.
                 usefulness = sum(c.score for c in supported
                                  if _identity(c.label) in {_identity(s) for s in labels})
-                return (-remaining, usefulness)
+                return (fit.utility, -remaining, usefulness)
             base_count = len(skills)
             counts = set(range(max(0, base_count - 4),
                                min(18, len(supported), base_count + 5) + 1))
@@ -146,7 +149,6 @@ def _fit_reconciled_skills(typesetter, profile, plan, initial_skills, required_s
                     continue
                 alternative = typesetter.fit(profile, plan, options, required_slots)
                 if (alternative.feasible
-                        and len(alternative.selected) >= len(best[0].selected)
                         and fill_value((alternative, options)) > fill_value(best)):
                     best = (alternative, options)
             chosen, skills = best
@@ -173,7 +175,7 @@ def _fit_reconciled_skills(typesetter, profile, plan, initial_skills, required_s
         if sentence:
             trial_plan = plan.model_copy(update={"summary": sentence})
             trial = typesetter.fit(profile, trial_plan, skills, required_slots)
-            if (trial.feasible and len(trial.selected) >= len(chosen.selected)
+            if (trial.feasible and trial.utility >= chosen.utility
                     and 0 <= trial.bottom_gap < chosen.bottom_gap - 2):
                 plan.summary = sentence
                 chosen = trial
@@ -367,7 +369,7 @@ def _run(request: RunRequest, directory: Path, progress: Callable[[str], None] |
         # Select the best completed pass; a failed later attempt cannot silently
         # replace an earlier fit. No failed pass is advertised as export-ready.
         score = (report["geometry_passed"] and review.passed,
-                 report["full_page_passed"], report["bounds_passed"], review.passed,
+                 report["full_page_passed"], selection.utility, report["bounds_passed"], review.passed,
                  -abs(report["bottom_gap_pt"]))
         if best is None or score > best[0]:
             best = (score, pdf_path, report, selection, plan.model_copy(deep=True))

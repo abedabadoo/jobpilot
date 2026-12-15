@@ -36,8 +36,10 @@ def test_non_it_skills(posting, expected):
         ],
     )
     assert non_it_posting(posting)
-    assert expected in select_skills(profile, [], posting)
-    assert "AWS" not in select_skills(profile, [], posting)
-    assert "Kubernetes" not in [item.label for item in choices(profile, [], posting)]
+    assert expected in select_skills(profile, [], posting, workflow_mode="quick-part-time")
+    assert "AWS" not in select_skills(profile, [], posting, workflow_mode="quick-part-time")
+    assert "Kubernetes" not in [
+        item.label for item in choices(profile, [], posting, workflow_mode="quick-part-time")
+    ]
     assert not non_it_posting("Cloud Security Engineer\nMaintain AWS and Kubernetes.")
     assert select_skills(profile, [], "") == profile.skills

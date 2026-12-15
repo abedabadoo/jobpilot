@@ -1,0 +1,31 @@
+{
+  "repository": "https://github.com/abedabadoo/resumeforge",
+  "version": "0.4.8",
+  "commit": "ecfe9f50f1e37fc08bc7946d45bdb73fec96dd27",
+  "overrides": {
+    "desktop_window.py": "JobPilot document synchronization and cover-letter research/editor integration"
+  },
+  "files": {
+    "__init__.py": "c8fd037329bc9f83bfe0fd3854a8747d6ad35ec176ba80c1aca3bc258883ca91",
+    "models.py": "60637cb12ce5e00b9a2b363e87025fd7e1f3fd99e7e7718372ea2669871b4caa",
+    "engine.py": "1215aa7134d8ac8cef41d43ff7e79b7e08ecc9cff64f40e7935178aa2acf9b24",
+    "quick_analysis.py": "b085efb7688d952b0e503f0986a2eacc68e67c485afd0a68454f2992e7a546e7",
+    "quick_workflow.py": "03649a101ba62e3a277a51dddf8daae6143838bcbede33f798c0f1919278d8e5",
+    "workflow_support.py": "32200c8cfa9d5d2b304c8579749edb2edc545c570a4ea7acb410c1c78dc403e0",
+    "content_selection.py": "6fea837ce176bda3c1c293cc3b985446468b5e79a411791edeea3f5a70b2a725",
+    "layout.py": "a891d68d2f13a3488e812d7403ad44e0347c143a78fbcd6c8009c85be6e98bef",
+    "planning.py": "4d22bde2d1f7f6f3a12ea11b61bfb63fa51096bf07e70367e39c06e707005fe8",
+    "priorities.py": "be2c01414744a811badf4e84abf9c42462b2ecf5ac188b90bcb15369f78e3cd8",
+    "inspiration.py": "ee20bd5036a6cfba65a2e237b5ba3e1144034923813534f808b8ec3887046d5a",
+    "skills.py": "f6410297a1d447b530323cb9086ccadff9796d6b556fb9a7dcc4ae4b91d54aad",
+    "ideas.py": "9905d232aea555817d7669eedcf2dd33e85a90ce12d999c49e1d2cde248d2f23",
+    "job_analysis.py": "4793525328d2d07e40c14e3d9c823ea32e0231d63639064f77d09d8d704dcd4e",
+    "requirement_extraction.py": "ff16a10dddd4568e2b55174145e34d57f204d30203a2c141d340862a6f7a0f9e",
+    "desktop_support.py": "bba47174e27b3d3886afe1918708ee45ec84186a864908bc04d7e4c59357e0c2",
+    "profile_repair.py": "8c4004e404b104bde7714930ecc6149048da90bac8a423be7ec246781f2e8d92",
+    "profile_sync.py": "c554c980cd52fedf14c82cdc8a15a1271dd73146a242b01c2b091683325c5549",
+    "desktop.py": "d22a15218b9610b3fb69cfc97815b43c53682a5060a03d7216383fced5157571",
+    "desktop_handoff.py": "cdba3ec17801c425a9b48121d58b33803ec9f4a1c5a0ddd1d348d9ef91d02691",
+    "cover_letter.py": "8184af713d6ad51027f0f86d61b0def0798440d72de0e15a0a535e92394ef84d"
+  }
+}

@@ -164,3 +164,53 @@ def test_interrupted_initial_rescore_retries_without_partial_profile_commit(tmp_
     assert adopt_local_profile(store, tmp_path / "master", score, {"min_fit": 40}) is True
     assert store.get("profile")["sample_profile"] is False
     assert [row["fit"] for row in store.rows] == [90, 90]
+
+
+class ProfileStore:
+    def __init__(self):
+        self.values = {"profile": {"sample_profile": True}}
+        self.events = []
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+    def set(self, key, value):
+        self.values[key] = value
+
+    def jobs(self):
+        return []
+
+    def event(self, message):
+        self.events.append(message)
+
+
+def test_source_updates_and_deletions_sync_without_resetting_preferences(tmp_path):
+    master = _draft(tmp_path)
+    store = ProfileStore()
+    assert adopt_local_profile(store, master, lambda *_: 80, {})
+    store.values["profile"]["preferred_schedule"] = "Thursday"
+    source = json.loads((master / "draft.json").read_text(encoding="utf-8"))
+    source["profile"]["skills"] = ["Customer service"]
+    source["profile"]["facts"] = []
+    (master / "draft.json").write_text(json.dumps(source), encoding="utf-8")
+    assert adopt_local_profile(store, master, lambda *_: 80, {})
+    assert store.values["profile"]["skills"] == ["Customer service"]
+    assert len(store.values["profile"]["experience"][0]["facts"]) == 1
+    assert store.values["profile"]["preferred_schedule"] == "Thursday"
+    assert not adopt_local_profile(store, master, lambda *_: 80, {})
+
+
+def test_local_deletion_survives_source_change_with_conflict_notice(tmp_path):
+    master = _draft(tmp_path)
+    store = ProfileStore()
+    assert adopt_local_profile(store, master, lambda *_: 80, {})
+    store.values["profile"]["experience"] = []
+    source = json.loads((master / "draft.json").read_text(encoding="utf-8"))
+    source["profile"]["roles"][0]["bullets"][0]["text"] = "Updated verified accomplishment."
+    (master / "draft.json").write_text(json.dumps(source), encoding="utf-8")
+    assert not adopt_local_profile(store, master, lambda *_: 80, {})
+    assert store.values["profile"]["experience"] == []
+    assert store.values["resumeforge_profile_sync"]["status"] == "conflict"
+    assert "experience" in store.values["resumeforge_profile_sync"]["conflicting_fields"]
+    assert not adopt_local_profile(store, master, lambda *_: 80, {})
+    assert store.values["resumeforge_profile_sync"]["status"] == "conflict"

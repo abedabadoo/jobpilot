@@ -68,6 +68,7 @@ class Selection:
     bottom_gap: float
     feasible: bool
     warnings: list[str]
+    utility: float = 0.0
 
 
 class Typesetter:
@@ -177,12 +178,10 @@ class Typesetter:
                 blocks += [self.pair(education.institution, education.dates, bold=True), self.pair(education.degree, education.detail, italic=True)]
         return blocks
 
-    def fit(self, profile: Profile, plan: Plan, skills: list[str], required_slots=frozenset(), *, drop_interests=True) -> Selection:
-        from .planning import bullet_relevance, keyword_matches, capability_overlap, bullet_order_priority
-        # In a tailored application, give relevant evidence page space before
-        # nonessential hobbies. Keep the source profile unchanged.
-        if drop_interests and plan.keywords and profile.interests:
-            profile = profile.model_copy(update={"interests": ""})
+    def fit(self, profile: Profile, plan: Plan, skills: list[str], required_slots=frozenset()) -> Selection:
+        from .planning import bullet_relevance, bullet_order_priority
+        from .content_selection import grouped_requirements, requirement_strength
+        # Interests are fixed source content, budgeted before any bullets.
         fixed_blocks = self.blocks(profile, [], skills, plan.summary)
         fixed = sum(b.height for b in fixed_blocks)
         # Font descenders can extend beyond a Paragraph's nominal line box.
@@ -209,58 +208,68 @@ class Typesetter:
         # Track top-requirement coverage in the same discrete layout search.
         # A third redundant compliance bullet should earn less incremental
         # value than the first bullet proving AI evaluation or incident work.
-        coverage_keys = [k for k in plan.keywords if k.kind != "credential"][:12]
-        states: dict[int, tuple[float, list[Candidate], int]] = {0: (0.0, [], 0)}
+        coverage_keys = grouped_requirements(plan.keywords)
+        states = {(0, 0): (0.0, [], 0)}
+
+        def frontier(rows):
+            # Keep distinct coverage at the same height, so an early Terraform
+            # option cannot erase Kubernetes before a later Terraform slot.
+            # Bound each bucket to avoid exponential growth on long profiles.
+            buckets = {}
+            for key, value in rows.items():
+                buckets.setdefault(key[:-1], []).append((key, value))
+            return dict(item for bucket in buckets.values()
+                        for item in sorted(bucket, key=lambda item: item[1][0], reverse=True)[:16])
         for role in profile.roles:
             role_candidates = [c for c in plan.candidates if c.role_id == role.id and not c.needs_confirmation]
             slots: dict[str, list[Candidate]] = {}
             for c in role_candidates:
                 slots.setdefault(c.slot_id, []).append(c)
             required = min(self.t.min_bullets_per_role, len(role.bullets))
-            local: dict[tuple[int, int], tuple[float, list[Candidate], int]] = {(h, 0): v for h, v in states.items()}
+            local = {(h, 0, mask): v for (h, mask), v in states.items()}
             for slot, variants in slots.items():
                 options = []
                 for c in variants:
                     h = round(sum(b.height+self.t.bullet_gap for b in self.bullet_blocks(c))*100)
-                    relevance = bullet_relevance(c.text, plan.keywords)
-                    utility = 12 * c.quality + min(24, relevance * 1.8) + (1 if c.id.startswith("original:") else 0)
+                    strengths = [requirement_strength(c.text, k.term) for k in coverage_keys]
+                    utility = 1 + 2 * c.quality + sum(
+                        2 * k.weight / (1 + i / 12) * strength
+                        for i, (k, strength) in enumerate(zip(coverage_keys, strengths)))
                     mask = 0
                     for i, k in enumerate(coverage_keys):
-                        if (keyword_matches(c.text, k.term)
-                                or (capability_overlap(c.text, k.term) >= .25)):
-                            mask |= 1 << i
+                        if strengths[i] >= .2:
+                            mask |= 1 << (2 * i)
+                        if strengths[i] >= .95:
+                            mask |= 1 << (2 * i + 1)
                     options.append((h, utility, c, mask))
                 # A required editorial target cannot disappear to make its page fit.
                 updated = {} if slot in required_slots else dict(local)
-                for (used, count), (score, selected, covered) in local.items():
+                for (used, count, _), (score, selected, covered) in local.items():
                     for height, utility, c, mask in options:
                         if used + height > capacity:
                             continue
-                        key = (used + height, min(required, count + 1))
+                        key = (used + height, min(required, count + 1), covered | mask)
                         new_mask = mask & ~covered
-                        diversity = sum(max(1.0, 6.0 - 0.35 * i)
-                                        for i in range(len(coverage_keys))
-                                        if new_mask & (1 << i))
+                        diversity = sum(bonus * k.weight / (1 + i / 12)
+                                        for i, k in enumerate(coverage_keys)
+                                        for bit, bonus in ((2 * i, 6), (2 * i + 1, 24))
+                                        if new_mask & (1 << bit))
                         value = (score + utility + diversity, selected + [c], covered | mask)
                         if key not in updated or value[0] > updated[key][0]:
                             updated[key] = value
-                local = updated
+                local = frontier(updated)
             states = {}
-            for (height, count), value in local.items():
-                if count == required and (height not in states or value[0] > states[height][0]):
-                    states[height] = value
+            for (height, count, mask), value in local.items():
+                if count == required:
+                    states[(height, mask)] = value
             if not states:
                 return Selection([], self.blocks(profile, [], skills, plan.summary), fixed, self.available-fixed, False,
                                  ["No one-page combination retains the minimum bullets per role. Shorter grounded alternatives are needed."])
         target = math.floor((self.t.bottom_tolerance-abs(ink_offset)) * 100)
-        fitting = {h:v for h,v in states.items() if capacity-h <= target}
-        if fitting:
-            # All are full enough. Choose relevance/quality, then the smallest gap.
-            chosen_h = max(fitting, key=lambda h: (fitting[h][0], h))
-        else:
-            # Closest possible fill; the caller must refine rather than changing typography.
-            chosen_h = max(states)
-        selected = states[chosen_h][1]
+        fitting = {key:v for key,v in states.items() if capacity-key[0] <= target}
+        # Never discard a stronger requirement match to hit a cosmetic fill target.
+        chosen_key = max(states, key=lambda key: (states[key][0], key[0]))
+        selected = states[chosen_key][1]
         if plan.keywords:
             # The optimizer chooses the combination; this orders its winners
             # by demonstrated relevance within each employer, keeping roles
@@ -272,8 +281,10 @@ class Typesetter:
                 -bullet_relevance(c.text, plan.keywords)))
         blocks = self.blocks(profile, selected, skills, plan.summary)
         used = sum(b.height for b in blocks)
-        warnings = [] if fitting else ["Some page space remains; the best available content was selected automatically. This is not an export error."]
-        return Selection(selected, blocks, used, self.available-used, True, warnings)
+        warnings = [] if chosen_key in fitting else ["Some page space remains; the best available content was selected automatically. This is not an export error."]
+        from .content_selection import evidence_utility
+        return Selection(selected, blocks, used, self.available-used, True, warnings,
+                         evidence_utility(selected, plan.keywords))
 
     def render(self, selection: Selection, path: Path, *, title: str = "Resume") -> dict:
         path.parent.mkdir(parents=True, exist_ok=True)

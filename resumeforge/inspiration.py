@@ -187,6 +187,10 @@ def _supports_adjacent_priority(text, target, priorities):
     # important qualification. Do not reject a fully grounded result merely
     # because it lacks an unrelated second keyword from a large posting.
     from .requirement_extraction import grounded_label
+    from .content_selection import tool_groups
+    groups = tool_groups(target)
+    if groups:
+        return all(any(keyword_matches(text, tool) for tool in group) for group in groups)
     return keyword_matches(text, target) or grounded_label(target, text)
 
 
@@ -228,8 +232,9 @@ def _targets(profile, keywords):
     # Replace low-value slots first. Spread examples across relevant jobs but
     # preserve the best original role evidence whenever there are alternatives.
     scored.sort(key=lambda entry: (entry[0], entry[1]))
-    count = min(4, len(keywords), max(1, (len(scored) + 2) // 3))
-    return [(role, bullet) for _, _, role, bullet in scored[:count]]
+    # Keep all slots available for per-requirement employer matching. Taking
+    # only the lowest-scoring global slots made every story land in the SOC.
+    return [(role, bullet) for _, _, role, bullet in scored]
 
 
 def _story_choices(keywords, count, *, use_offline_examples=True):
@@ -238,6 +243,11 @@ def _story_choices(keywords, count, *, use_offline_examples=True):
     used = set()
     choices = []
     for i, term in enumerate(terms):
+        from .content_selection import named_tools
+        tools = set(named_tools(term))
+        if tools and any(tools <= set(named_tools(old)) for old, _ in choices):
+            # Terraform beneath a Terraform/GitOps capability is already assigned.
+            continue
         if any(keyword_matches(example.concise, term) for _, example in choices):
             # A single strong accomplishment can demonstrate both an SDLC
             # capability and CI/CD, freeing a slot for another requirement.
@@ -280,11 +290,11 @@ For each bullet, identify the task the target employer wants performed with the 
 Use the past role only to choose a plausible setting. A sentence about another use of the same tool misses the assignment.
 Avoid generic phrases such as 'tracked outcomes for KEYWORD', 'pilot for KEYWORD' and
 'quality checks for KEYWORD'. Integrate each capability naturally into a specific
-job-relevant action and name the work activity, equipment, record, service, or decision involved.
-Use the target occupation's vocabulary; do not introduce IT tools, cybersecurity jargon, or software projects into non-IT work unless the posting explicitly calls for them.
+technical action and name the system, review, artifact, or decision involved.
 Do not substitute a related but different task, tool, credential, or outcome merely because its wording overlaps the requirement.
 Connect the work to a visible artifact or decision and a measurable outcome. Prefer concrete counts and times to sweeping claims about quality or compliance.
 Given two target tools with similar names, use the actual capability requested. Spread different achievements across slots.
+Each slot has a different assigned requirement. Cover its complete task and named tools; do not repeat the first slot's theme in later slots. A list of languages joined by 'or' requires one suitable language, not one achievement per language.
 For each numbered slot, write one concise bullet (15–30 words) and one detailed version (30–55 words) about the same accomplishment, with consistent metrics.
 Each pair should read like a finished resume bullet, start with an action verb and include at least one plausible numeric result or scope.
 Return plain text only. Leave out labels, brackets, notes, employer names, and any indication that a sentence is a writing example."""
@@ -296,7 +306,8 @@ def add_examples(profile, plan, request):
     if not keywords:
         return
     targets = _targets(profile, keywords)
-    choices = _story_choices(keywords, len(targets), use_offline_examples=request.settings.provider == 'none')
+    count = min(7, len(keywords), max(1, (len(targets) + 1) // 2))
+    choices = _story_choices(keywords, count, use_offline_examples=request.settings.provider == 'none')
     from .planning import bullet_relevance
     slots = []
     for term, example in choices:
@@ -329,7 +340,7 @@ def add_examples(profile, plan, request):
                                   reverse=True)[:3]]}
                              for i, ((role, _), (term, _)) in enumerate(slots, 1)]}
         try:
-            response = ask(request.settings, Stories, _SYSTEM, context, 1600)
+            response = ask(request.settings, Stories, _SYSTEM, context, max(1600, len(slots) * 400))
             for item in response.bullets:
                 if 1 <= item.slot <= len(slots):
                     generated.setdefault(item.slot, item)
@@ -387,7 +398,9 @@ def apply_edits(plan, edits):
 def printable_plan(plan):
     # Draft mode explicitly requests replacements, including the user's edits.
     # Keep originals in the saved plan so deleting an example restores them.
-    example_slots = {c.slot_id for c in plan.candidates if c.origin != "source"}
+    # Generated stories compete with source evidence. Only an explicit user
+    # edit is mandatory; an automatic alternative must not erase a strong fact.
+    example_slots = {c.slot_id for c in plan.candidates if c.origin == "edited-example"}
     return plan.model_copy(update={"candidates":[c for c in plan.candidates if
         c.origin != "source" or c.slot_id not in example_slots]}), frozenset(example_slots)
 

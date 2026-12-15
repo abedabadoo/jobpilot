@@ -292,7 +292,7 @@ def non_it_posting(posting: str) -> bool:
 
 def choices(profile: Profile, keywords: list[Keyword] | list[str],
             job_description: str = "", selected: Iterable[Candidate] | None = None,
-            model_order: Iterable[str] = ()) -> list[SkillChoice]:
+            model_order: Iterable[str] = (), *, workflow_mode="professional") -> list[SkillChoice]:
     """Return only evidenced skill labels with transparent relevance scores.
 
     Requirements are read from the job *independently of the applicant*.
@@ -310,7 +310,7 @@ def choices(profile: Profile, keywords: list[Keyword] | list[str],
     selected_list = list(selected) if selected is not None else None
     additions = _candidates_from_work(profile, selected_list, job_description, keys)
     rows = priorities.passages(job_description) if job_description else []
-    general_target = non_it_posting(job_description)
+    general_target = workflow_mode == "quick-part-time"
     model_rank = {_identity(s): i for i, s in enumerate(model_order)}
     values, seen = [], set()
     original_ids = {_identity(label) for label in original}
@@ -351,10 +351,11 @@ def choices(profile: Profile, keywords: list[Keyword] | list[str],
 
 def select_skills(profile: Profile, keywords: list[Keyword] | list[str],
                   job_description: str = "", selected: Iterable[Candidate] | None = None,
-                  model_order: Iterable[str] = (), limit: int = _MAX_SKILLS) -> list[str]:
+                  model_order: Iterable[str] = (), limit: int = _MAX_SKILLS,
+                  *, workflow_mode="professional") -> list[str]:
     if limit < 0:
         raise ValueError("Skills limit cannot be negative")
-    ranked = choices(profile, keywords, job_description, selected, model_order)
+    ranked = choices(profile, keywords, job_description, selected, model_order, workflow_mode=workflow_mode)
     if not ranked or not limit:
         return []
     if not job_description and not keywords:

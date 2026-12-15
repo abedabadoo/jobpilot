@@ -171,3 +171,12 @@ def grounded_label(label: str, quote: str) -> bool:
     overlap = label_tokens & quote_tokens
     return len(overlap) >= 2 or (len(label_tokens) == 1 and len(overlap) == 1
                                  and len(next(iter(overlap))) >= 6)
+
+
+def qualified_subject(text):
+    """Work attributed to another person or explicitly denied needs review."""
+    return bool(re.search(
+        r"\b(?:observed|watched|shadowed|never|not|without|they|them|their|he|she|who|whom|whose)\b|"
+        r"\b(?:reviewed|supported|helped)\s+(?:the\s+)?(?:engineers?|colleagues?|team members|staff)\b",
+        text, re.I,
+    ))

@@ -38,14 +38,47 @@ def main(argv=None) -> int:
     app.setApplicationName("ResumeForge")
     app.setOrganizationName("ResumeForge")
     app.setApplicationVersion(__version__)
+    combined = os.environ.get("RESUMEFORGE_COMBINED") == "1"
+    if combined:
+        from .desktop_handoff import channel_name, request_workspace
+
+        channel = channel_name()
+        reply = request_workspace(channel, args.data_dir)
+        if reply is not None:
+            if reply[0]:
+                return 0
+            QMessageBox.warning(None, "ResumeForge", reply[1])
+            return 1
     try:
         args.data_dir.mkdir(parents=True, exist_ok=True)
         window = MainWindow(args.data_dir)
     except Exception as exc:
         QMessageBox.critical(None, "ResumeForge startup", f"ResumeForge could not open your workspace.\n\n{exc}")
         return 1
+    handoff = None
+    if combined:
+        from PySide6.QtNetwork import QLocalServer
+
+        from .desktop_handoff import EditorHandoff
+
+        data_root = os.environ.get("JOBPILOT_DATA_DIR")
+        role_root = Path(data_root) / "resumeforge" if data_root else args.data_dir.parent
+        handoff = EditorHandoff(channel, role_root, default_data_dir(), window.switch_workspace)
+        if not handoff.listen():
+            reply = request_workspace(channel, args.data_dir)
+            if reply is not None and reply[0]:
+                return 0
+            if sys.platform != "win32":
+                QLocalServer.removeServer(channel)
+            if not handoff.listen():
+                QMessageBox.warning(None, "ResumeForge", "Another ResumeForge editor is still starting.")
+                return 1
     window.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        if handoff is not None:
+            handoff.close()
 
 
 if __name__ == "__main__":

@@ -296,3 +296,39 @@ def test_regeneration_preserves_receipt_added_during_document_build(integration,
     monkeypatch.setattr(service.resumeforge_bridge, "build_resume", build_resume)
     service.prepare_job(job["id"])
     assert service.store.get_job(job["id"])["application"]["receipt"] == "confirmed-456"
+
+
+def test_locked_export_syncs_latest_pdf_and_unlocks_cover_letter(integration, monkeypatch):
+    import os
+
+    service, client, headers, job, _, _ = integration
+    workspace = service.resumeforge_bridge.prepare_workspace(service.DATA, job)
+    folder = run_result(workspace, "7" * 32, pdf=b"%PDF-1.4\nnew checked resume\n")
+    report = json.loads((folder / "result.json").read_text())
+    report["profile"] = json.loads((workspace / "draft.json").read_text())["profile"]
+    (folder / "result.json").write_text(json.dumps(report))
+    destination = service.resumeforge_bridge.resume_destination(service.DATA, job)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(b"%PDF-1.4\nold open resume\n")
+    replace = os.replace
+
+    def locked(source, target):
+        if Path(target) == destination:
+            raise PermissionError("PDF is open in a viewer")
+        return replace(source, target)
+
+    monkeypatch.setattr(os, "replace", locked)
+    route = f"/api/jobs/{job['id']}/resumeforge"
+    response = client.post(route + "/use", headers=headers, json={})
+    assert response.status_code == 200, response.text
+    saved = service.store.get_job(job["id"])
+    active = Path(saved["documents"]["resumeforge_pdf"])
+    assert active != destination
+    assert active.name == "Alnajjar_Resume.pdf"
+    assert active.read_bytes() == (folder / "resume.pdf").read_bytes()
+    assert destination.read_bytes() == b"%PDF-1.4\nold open resume\n"
+    assert client.get(route + "/status").json() == {"status": "ready", "attached": True}
+    assert service.resumeforge_bridge.cover_workspace(service.DATA, saved).state()["can_generate"]
+    again = client.post(route + "/use", headers=headers, json={})
+    assert again.status_code == 200 and again.json()["already_attached"]
+    assert service.store.get_job(job["id"])["documents"] == saved["documents"]

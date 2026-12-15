@@ -1970,8 +1970,6 @@ def resumeforge_status(job_id: int):
 @app.post("/api/jobs/{job_id}/resumeforge/use")
 @guard_job_mutation
 def use_resumeforge_pdf(job_id: int):
-    from resumeforge.desktop_support import export_checked
-
     job = require_job(job_id)
     try:
         workspace = resumeforge_bridge.workspace_path(DATA, job)
@@ -1982,12 +1980,12 @@ def use_resumeforge_pdf(job_id: int):
     if result["status"] != "ready":
         raise HTTPException(409, "Build and review the resume in ResumeForge first.")
     try:
-        destination = resumeforge_bridge.resume_destination(DATA, job)
+        destination = resumeforge_bridge.active_resume_destination(DATA, job, result)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     was_checked = resumeforge_bridge.checked_copy(str(destination), result["sha256"], DATA)
     try:
-        export_checked(result["pdf"].parent, destination)
+        destination = resumeforge_bridge.sync_checked_resume(DATA, job, result)
     except (OSError, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
     documents = {"resumeforge_pdf": str(destination)}

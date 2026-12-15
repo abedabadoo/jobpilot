@@ -51,7 +51,7 @@ def workspace_role_folder(company: str, title: str, workspace: Path, posting: st
 def draft_text(profile, company: str, title: str, keywords: str = "") -> str:
     role = profile.roles[0]
     achievements = [bullet.text.rstrip(".") + "." for bullet in role.bullets[:2]]
-    priorities = [term.strip() for term in keywords.split(",") if term.strip()][:4]
+    priorities = [term.strip() for term in re.split(r"[,;\n]", keywords) if term.strip()][:4]
     focus = ", ".join(priorities)
     return "\n\n".join(
         [
@@ -96,3 +96,50 @@ def export_pdf(text: str, profile, destination: Path) -> None:
         y -= 13
     page.save()
     stage.replace(destination)
+
+def quick_draft_text(profile, company: str, title: str, job_description: str = "",
+                     keywords: str = "", availability: str = "", *, selected=None) -> str:
+    """A concise letter using the checked resume's original source sentences.
+
+    Availability is an explicit applicant preference, never inferred from the
+    posting. Pass selected.json candidates to match an accompanying resume.
+    """
+    from .quick_workflow import check_candidates, concise_selection, prepare_quick, _priority_rows
+    if not company.strip() or not title.strip():
+        raise ValueError("Confirm the company and position before drafting a cover letter.")
+    terms = [term.strip() for term in re.split(r"[,;\n]", keywords) if term.strip()]
+    plan, rows = prepare_quick(profile, job_description, terms, reviewed_priorities=terms or None)
+    candidates = list(selected) if selected is not None else concise_selection(profile, plan, rows)
+    issues = check_candidates(profile, candidates)
+    if issues:
+        raise ValueError("Cover letter source evidence check failed: " + " ".join(issues))
+    actionable = _priority_rows(rows, terms or None)
+    from .quick_workflow import _ACTION, _score
+    candidates.sort(key=lambda c: (-_score(c.text, c.evidence_ids[0], actionable), len(c.text.split())))
+    evidence = []
+    for candidate in candidates:
+        role = next(role for role in profile.roles if role.id == candidate.role_id)
+        if _ACTION.match(candidate.text) or re.match(r"^(?:Led|Drove|Ran|Deployed|Automated|Operationalized|Reduced)\b", candidate.text):
+            action = candidate.text[0].lower() + candidate.text[1:]
+            sentence = f"At {role.company}, I {action}"
+        else:
+            sentence = f"My work at {role.company} included the following: {candidate.text}"
+        if len(" ".join(evidence + [sentence]).split()) <= 85:
+            evidence.append(sentence)
+        if len(evidence) == 2:
+            break
+    blocks = [
+        f"{date.today().strftime('%B %d, %Y').replace(' 0', ' ')}\nHiring Team\n{company.strip()}",
+        f"Dear Hiring Team,\n\nI am applying for the {title.strip()} position at {company.strip()}.",
+    ]
+    if actionable:
+        focus = [row["term"].lower() for row in actionable[:2]]
+        blocks.append("The role combines " + " with ".join(focus) + ". "
+                      "I would bring an organized approach to learning your procedures and supporting the team.")
+    if evidence:
+        blocks.append(" ".join(evidence))
+    if availability.strip():
+        blocks.append("My availability: " + availability.strip())
+    blocks.extend(["I would welcome the opportunity to discuss how this experience could help your team. Thank you for considering my application.",
+                   f"Sincerely,\n{profile.name}"])
+    return "\n\n".join(blocks)

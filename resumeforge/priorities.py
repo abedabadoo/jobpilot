@@ -18,6 +18,16 @@ class Capability:
 # Alternate expressions in a posting form one priority. Neighbors help identify
 # transferable experience but do not establish an exact match to that priority.
 CAPABILITIES = (
+    Capability("Security compliance", (
+        "security compliance", "compliance program", "regulatory compliance",
+        "ISO 27001", "ISO/IEC 27001", "SOC 2 Type II", "control remediation"),
+        ("internal audit", "audit evidence", "security controls", "access reviews",
+         "SSP", "POA&M", "NIST", "CMMC", "FedRAMP")),
+    Capability("Audit evidence", (
+        "audit evidence", "audit-ready evidence", "evidence operations",
+        "internal audit", "control assessments", "security control reviews",
+        "re-evidencing", "evidence continuity"),
+        ("ISO 27001", "ISO/IEC 27001", "SOC 2", "Drata", "access reviews")),
     # Cloud defense engineering: platforms, telemetry, and unified visibility.
     Capability("Cloud security telemetry and alerting infrastructure", (
         "cloud security telemetry", "security telemetry", "telemetry, logging, and alerting",

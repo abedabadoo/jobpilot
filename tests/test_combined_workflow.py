@@ -291,10 +291,10 @@ def test_bundled_engine_exports_checked_pdf_to_role_folder(tmp_path, monkeypatch
         (workspace / "runs" / result["run_id"] / "result.json").read_text(encoding="utf-8")
     )["report"]
     assert report["draft_mode"] == "inspiration"
-    assert (
-        json.loads((workspace / "draft.json").read_text(encoding="utf-8"))["settings"]
-        == saved_settings
-    )
+    assert json.loads((workspace / "draft.json").read_text(encoding="utf-8"))["settings"] == {
+        **saved_settings,
+        "workflow_mode": "professional",
+    }
     assert master_path.read_bytes() == original_master
 
     letter = automatic.parent / "Alnajjar_CoverLetter.pdf"

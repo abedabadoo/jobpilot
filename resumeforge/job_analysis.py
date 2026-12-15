@@ -8,7 +8,7 @@ from .laptop import ask
 from .models import Keyword, Model
 from .planning import (_canonical, _evidence_for, analyze_job, credential_requirement,
                        keyword_matches, valid_requirement_term)
-from .priorities import capability, literal_pattern, normalize, passages, score
+from .priorities import capability, normalize, passages, score
 from .requirement_extraction import grounded_label, word_stems, without_experience_duration
 
 
@@ -121,6 +121,9 @@ def _distinct_requirements(rows):
 
 
 def analyze_posting(profile, job, keywords, settings):
+    if getattr(settings, "workflow_mode", "professional") == "quick-part-time":
+        from .quick_analysis import analyze_quick
+        return analyze_quick(profile, job, keywords)
     rows = analyze_job(profile, job, keywords)
     if settings.provider == "none" or not settings.model.strip() or not job.strip():
         return rows

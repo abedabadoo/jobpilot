@@ -109,13 +109,12 @@ def _distinct(text, prior):
 def _templates(request, role):
     signals = [(request.focus, 8), (" ".join(request.keywords), 6),
                (request.job_description, 3), (role.title, 3)]
-    from .skills import non_it_posting
-    if non_it_posting(request.job_description):
+    if request.settings.workflow_mode == "quick-part-time":
         # Do not let an earlier IT job select unrelated technical examples.
         signals = signals[:-1]
     groups = []
     for family, (pattern, examples) in _EXAMPLES.items():
-        if non_it_posting(request.job_description) and family in {"cloud", "risk", "security", "software", "analysis"}:
+        if request.settings.workflow_mode == "quick-part-time" and family in {"cloud", "risk", "security", "software", "analysis"}:
             continue
         score = sum(weight * min(3, len(set(re.findall(pattern, value, re.I))))
                     for value, weight in signals)

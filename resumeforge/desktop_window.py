@@ -1,5 +1,6 @@
 """Native desktop editor for the same engine used by the command-line interface."""
 from __future__ import annotations
+from PySide6.QtWidgets import QDialog, QDialogButtonBox
 
 import json
 from pathlib import Path
@@ -11,13 +12,13 @@ from uuid import uuid4
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QComboBox, QGridLayout, QHBoxLayout, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QFileDialog, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QSplitter, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from .desktop_preview import PagePreview, plain_label
 from .desktop_support import export_checked, load_draft, save_draft
-from .cover_letter import workspace_role_folder
+from .cover_letter import workspace_role_folder, role_folder, draft_text, export_pdf as export_cover_pdf
 from .cover_workflow import LetterWorkspace, RESUME_NAME
 from .engine import run
 from .ideas import IdeaRequest, brainstorm
@@ -118,6 +119,11 @@ class MainWindow(QMainWindow):
     def __init__(self, data_dir: Path):
         super().__init__()
         self.data_dir = Path(data_dir)
+        self._identity_posting = None
+        self._workspace_metadata = {}
+        self._result_signature = None
+        self._combine_documents = False
+        self._pending_workspace = None
         self.job_company = ""
         self.job_title = ""
         self.job_posting_url = ""
@@ -155,6 +161,9 @@ class MainWindow(QMainWindow):
         for item in (self.brief, self.keywords):
             item.textChanged.connect(self._input_changed)
         self.policy.currentIndexChanged.connect(self._input_changed)
+        self.workflow.currentIndexChanged.connect(self._workflow_changed)
+        for widget in (self.company_input, self.title_input, self.availability_input):
+            widget.textChanged.connect(self._input_changed)
         self.idea_topic.textChanged.connect(self._scratch_changed)
         QShortcut(QKeySequence.StandardKey.Save, self, activated=self.save_workspace)
 
@@ -244,6 +253,9 @@ class MainWindow(QMainWindow):
         self.cover_timer.setInterval(5000)
         self.cover_timer.timeout.connect(self._refresh_cover_status)
         self.cover_timer.start()
+        self.workspace_timer = QTimer(self)
+        self.workspace_timer.setInterval(400)
+        self.workspace_timer.timeout.connect(self._switch_pending_workspace)
         content.addLayout(footer)
         outer.addLayout(content, 1)
         self._fit_workspace()
@@ -289,6 +301,21 @@ class MainWindow(QMainWindow):
         intake = QVBoxLayout()
         intake.setContentsMargins(16, 14, 16, 14)
         intake.addWidget(plain_label("Target job", "sectionTitle"))
+        self.workflow = QComboBox()
+        self.workflow.setObjectName("workflowMode")
+        self.workflow.addItem("Standard IT / Professional", "professional")
+        self.workflow.addItem("Quick Part-Time", "quick-part-time")
+        field(intake, "Application workflow", self.workflow)
+        self.company_input = QLineEdit()
+        self.company_input.setObjectName("targetCompany")
+        self.title_input = QLineEdit()
+        self.title_input.setObjectName("targetTitle")
+        field(intake, "Company", self.company_input)
+        field(intake, "Position", self.title_input)
+        self.availability_input = QLineEdit()
+        self.availability_input.setObjectName("applicantAvailability")
+        self.availability_input.setPlaceholderText("Optional confirmed availability; leave blank to omit")
+        field(intake, "Availability preference (optional)", self.availability_input)
         self.job = paragraph("jobDescription", "Paste the title, responsibilities, and qualifications.", 110)
         field(intake, "Job description", self.job)
         intake.setStretch(intake.indexOf(self.job), 1)
@@ -323,6 +350,8 @@ class MainWindow(QMainWindow):
         box.addWidget(self.model_label)
         self.build_button = button("Build resume", "buildButton", self.build_resume)
         box.addWidget(self.build_button)
+        self.build_documents_button = button("Build resume + cover letter…", "buildDocuments", self.build_documents)
+        box.addWidget(self.build_documents_button)
         self.steps.addWidget(tab_page(box))
         return self.steps
 
@@ -389,8 +418,6 @@ class MainWindow(QMainWindow):
     def set_profile(self, profile: Profile):
         """Install a reviewed source. Clear drafts associated with the previous person."""
         source = Profile.model_validate(profile).model_dump()
-        from .profile_repair import add_missing_employment
-        add_missing_employment(source)
         self.profile = Profile.model_validate(source)
         self.ideas = {}
         self._show_profile()
@@ -401,12 +428,26 @@ class MainWindow(QMainWindow):
     def _show_settings(self):
         mode = ("verified" if self.settings.wording_policy == "verified" else
                 "inspiration" if self.settings.draft_mode == "inspiration" else "rewrite")
+        self.workflow.setCurrentIndex(self.workflow.findData(self.settings.workflow_mode))
         self.policy.setCurrentIndex(self.policy.findData(mode))
+        self.policy.setEnabled(True)
+        self.policy.model().item(self.policy.findData("inspiration")).setEnabled(self.settings.workflow_mode != "quick-part-time")
         self.policy.setItemText(self.policy.findData("rewrite"),
                                 "Use source experience" if self.settings.provider == "none"
                                 else "Rewrite using my experience")
         self.model_label.setText("Offline · no model connected" if self.settings.provider == "none"
                                  else f"Writing model: {self.settings.model or self.settings.provider}")
+
+    def _workflow_changed(self, *_):
+        quick = self.workflow.currentData() == "quick-part-time"
+        if quick:
+            self.policy.setCurrentIndex(self.policy.findData("rewrite"))
+        self.policy.setEnabled(True)
+        self.policy.model().item(self.policy.findData("inspiration")).setEnabled(not quick)
+        self.settings = self.settings.model_copy(update={"workflow_mode": self.workflow.currentData()})
+        self._reset_analysis()
+        self._input_changed()
+        self.status.setText("Quick mode uses verified source experience. Unsupported experience stays out of the PDF." if quick else "Standard professional workflow selected.")
 
     def _show_mode(self, *_):
         self.mode_hint.setText({
@@ -443,6 +484,17 @@ class MainWindow(QMainWindow):
             self.steps.setCurrentIndex(1)
             self.right.setCurrentWidget(self.analysis_notes)
             return
+        from .workflow_support import posting_identity
+        company, title = posting_identity(job)
+        if self._identity_posting is not None and self._identity_posting != job:
+            self.company_input.clear()
+            self.title_input.clear()
+        self._identity_posting = job
+        if not self.company_input.text().strip():
+            self.company_input.setText(company)
+        if not self.title_input.text().strip():
+            self.title_input.setText(title)
+        self.job_company, self.job_title = self.company_input.text().strip(), self.title_input.text().strip()
         profile = self.profile.model_copy(deep=True)
         existing = self._keywords()
         from .job_analysis import analyze_posting
@@ -459,7 +511,8 @@ class MainWindow(QMainWindow):
         # requirement is not an experience-writing target. Preserve anything the
         # user already entered while keeping automatic suggestions actionable.
         suggested = [item["term"] for item in findings
-                     if item.get("kind") != "credential"][:7]
+                     if item.get("kind") not in {"credential", "eligibility", "excluded"}
+                     and item.get("resume_priority", True)][:7]
         terms = list(dict.fromkeys([*existing, *suggested]))
         self.keywords.setPlainText("\n".join(terms))
         if terms and not self.brief.toPlainText().strip():
@@ -469,17 +522,30 @@ class MainWindow(QMainWindow):
         if findings:
             self.right.setCurrentWidget(self.analysis_notes)
         self.status.setText("Edit the priority list, then build when ready.")
+        if self._combine_documents:
+            self._build()
 
     def _show_analysis(self):
         if not self._analysis:
             self.analysis_notes.setPlainText("No requirements identified. You can enter your own priorities.")
             return
-        evidence_names = {"exact": "Exact source match", "related": "Related source evidence", "missing": "Missing from source"}
+        evidence_names = {"exact": "Exact source match", "related": "Related source evidence", "missing": "Missing from source", "transferable": "Transferable experience", "confirmation": "Applicant confirmation required", "eligibility": "Eligibility requirement", "excluded": "Not resume content"}
         lines = []
         sources = self.profile.evidence()
         for index, item in enumerate(self._analysis, 1):
             category = "   ·   Education/eligibility requirement" if item.get("kind") == "credential" else ""
-            lines.append(f"{index}. {item['term']}{category}   ·   {evidence_names[item['evidence']]}")
+            label = evidence_names.get(item["evidence"], item["evidence"])
+            if item.get("category") in {"physical", "schedule", "location"}:
+                label = "Eligibility requirement · confirm separately"
+            elif item.get("category") == "legal":
+                label = "Not resume content"
+            elif item.get("evidence_classification") == "transferable":
+                label = "Transferable or adjacent experience"
+            elif item.get("evidence_classification") == "confirmation":
+                label = "Applicant confirmation required"
+            lines.append(f"{index}. {item['term']}{category}   ·   {label}")
+            if item.get("evidence_explanation"):
+                lines.append(item["evidence_explanation"])
             if item.get("rationale"):
                 lines.append(item["rationale"])
             if item.get("posting_quote"):
@@ -530,22 +596,29 @@ class MainWindow(QMainWindow):
             self.review_notes.clear()
             self.status.setText("Inputs changed. Build again to check this version.")
 
+        if hasattr(self, "cover_status"):
+            self._refresh_cover_status()
+
     def _current_settings(self):
         mode = self.policy.currentData()
-        return self.settings.model_copy(update={"wording_policy": "verified" if mode == "verified" else "rewrite",
+        if self.workflow.currentData() == "quick-part-time" and mode == "inspiration":
+            mode = "rewrite"
+        return self.settings.model_copy(update={"workflow_mode": self.workflow.currentData(), "wording_policy": "verified" if mode == "verified" else "rewrite",
                                                 "draft_mode": "inspiration" if mode == "inspiration" else "grounded"})
 
     def _keywords(self):
         return list(dict.fromkeys(part.strip() for part in re.split(r"[,;\n]", self.keywords.toPlainText()) if part.strip()))
 
     def _snapshot(self):
-        return {"version": 2, "analyzed": self._analyzed_job is not None,
+        return {**self._workspace_metadata, "result_signature": self._result_signature,
+                "applicant_preferences": {"availability": self.availability_input.text().strip()},
+                "version": 2, "analyzed": self._analyzed_job is not None,
                 "last_run": self.run_dir.name if self.result and self.run_dir else None,
                 "profile": self.profile.model_dump(),
                 "settings": self._current_settings().model_dump(), "job_description": self.job.toPlainText(),
                 "edit_request": self.brief.toPlainText(), "keywords": self.keywords.toPlainText(),
                 "ideas": self.ideas, "idea_role": self.idea_role.currentData(), "idea_topic": self.idea_topic.text(),
-                "job_company": self.job_company, "job_title": self.job_title,
+                "job_company": self.company_input.text().strip(), "job_title": self.title_input.text().strip(),
                 "job_posting_url": self.job_posting_url}
 
     def _restore(self):
@@ -563,11 +636,18 @@ class MainWindow(QMainWindow):
             restored = {key: [Idea.model_validate(i).model_dump() for i in batch[:24]]
                         for key, batch in draft.get("ideas", {}).items() if key in roles}
             self.profile, self.settings, self.ideas = profile, settings, restored
+            self._workspace_metadata = {key: draft[key] for key in ("profile_sync", "migrations", "applicant_preferences", "workspace_revision", "cover_letter") if key in draft}
+            self._result_signature = draft.get("result_signature")
             self.job_company = str(draft.get("job_company") or "")
             self.job_title = str(draft.get("job_title") or "")
             self.job_posting_url = str(draft.get("job_posting_url") or "")
+            self.company_input.setText(self.job_company)
+            self.title_input.setText(self.job_title)
+            self.availability_input.setText(draft.get("applicant_preferences", {}).get("availability", ""))
+            self.workflow.setCurrentIndex(self.workflow.findData(settings.workflow_mode))
             self._show_profile()
             self.job.setPlainText(draft.get("job_description", ""))
+            self._identity_posting = self.job.toPlainText().strip()
             self.brief.setPlainText(draft.get("edit_request", ""))
             self.keywords.setPlainText(draft.get("keywords", ""))
             self.idea_topic.setText(draft.get("idea_topic", ""))
@@ -577,26 +657,124 @@ class MainWindow(QMainWindow):
             self.status.setText("Saved workspace restored.")
             if draft.get("analyzed"):
                 self._analyzed_job = self.job.toPlainText().strip()
-                self._analysis = analyze_job(profile, self._analyzed_job) if self._analyzed_job else []
+                if settings.workflow_mode == "quick-part-time":
+                    from .quick_analysis import analyze_quick
+                    self._analysis = analyze_quick(profile, self._analyzed_job)
+                else:
+                    self._analysis = analyze_job(profile, self._analyzed_job) if self._analyzed_job else []
                 self._show_analysis()
                 self.steps.setCurrentIndex(1)
+            self._show_settings()
+            from .workflow_support import input_signature
             last_run = draft.get("last_run") or ""
+            if last_run and self._result_signature != input_signature(draft):
+                last_run = ""
+                self.status.setText("Saved inputs or engine changed. Rebuild to check current documents.")
             if re.fullmatch(r"[0-9a-f]{32}", last_run):
                 folder = self.data_dir / "runs" / last_run
                 if (folder / "result.json").is_file() and (folder / "preview.pdf").is_file():
                     result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
                     self.render_result(result, folder)
+                    self._result_signature = input_signature(self._snapshot())
+            sync = self._workspace_metadata.get("profile_sync") or {}
+            if sync.get("status") == "conflict":
+                self.status.setText(sync.get("notice") or "The source profile changed. Local edits were kept; review the source before exporting.")
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             self.status.setText(f"Could not restore the saved workspace: {exc}")
 
     def save_workspace(self):
         try:
-            save_draft(self.data_dir, self._snapshot())
+            snapshot = self._snapshot()
+            save_draft(self.data_dir, snapshot)
+            self._workspace_metadata["workspace_revision"] = snapshot.get("workspace_revision")
         except (OSError, ValueError) as exc:
+            self.result = self.run_dir = None
+            self.export_button.setEnabled(False)
+            self.cover_button.setEnabled(False)
+            self._combine_documents = False
             self.status.setText(f"Could not save the workspace: {exc}")
             return False
         self._dirty = False
         self.status.setText("Workspace saved on this computer.")
+        return True
+
+    def _jobpilot_role_workspace(self):
+        return bool(re.fullmatch(r"job-[1-9][0-9]*-[0-9a-f]{12}", self.data_dir.name))
+
+    def _switch_pending_workspace(self):
+        if self._pending_workspace is None:
+            self.workspace_timer.stop()
+        elif self.worker is None and QApplication.activeModalWidget() is None:
+            target = self._pending_workspace
+            self._pending_workspace = None
+            self.workspace_timer.stop()
+            self.switch_workspace(target)
+
+    def switch_workspace(self, target: Path) -> bool:
+        target = Path(target).resolve()
+        if not target.is_dir() or not (target / "draft.json").is_file():
+            self.status.setText("This ResumeForge workspace is unavailable.")
+            return False
+        if target == self.data_dir.resolve():
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            return True
+        if self.worker is not None or QApplication.activeModalWidget() is not None:
+            self._pending_workspace = target
+            self.workspace_timer.start()
+            self.status.setText("The next JobPilot role will open when the current task finishes.")
+            return True
+        if self._dirty and not self.save_workspace():
+            return False
+
+        self.data_dir = target
+        self.profile = Profile.model_validate_json(
+            (Path(__file__).with_name("data") / "abu.profile.json").read_text(encoding="utf-8")
+        )
+        self.settings = default_settings()
+        self.job_company = self.job_title = self.job_posting_url = ""
+        self.ideas = {}
+        self._workspace_metadata = {}
+        self._result_signature = None
+        self._identity_posting = None
+        self._combine_documents = False
+        self._analyzed_job = None
+        self._analysis = []
+        self.result = self.run_dir = None
+        self._reviewed_plan = False
+        widgets = (self.job, self.brief, self.keywords, self.idea_topic, self.policy, self.workflow, self.company_input, self.title_input, self.availability_input)
+        blocked = [widget.blockSignals(True) for widget in widgets]
+        try:
+            for widget in (self.job, self.brief, self.keywords, self.idea_topic,
+                           self.analysis_notes, self.review_notes, self.company_input, self.title_input, self.availability_input):
+                widget.clear()
+            self.steps.setCurrentIndex(0)
+            self.left.setCurrentIndex(0)
+            self.right.setCurrentIndex(0)
+            self.right.setTabText(0, "Source resume")
+            self.review_button.hide()
+            self.edit_bullets_button.hide()
+            self.export_button.setEnabled(False)
+            self.cover_button.setEnabled(False)
+            self._show_profile()
+            self._restore()
+            self._show_settings()
+        finally:
+            for widget, was_blocked in zip(widgets, blocked):
+                widget.blockSignals(was_blocked)
+        self._dirty = False
+        self._show_analyze_button()
+        self._refresh_cover_status()
+        self.setWindowTitle(
+            f"ResumeForge — {self.job_title} at {self.job_company}"
+            if self.job_title and self.job_company else "ResumeForge"
+        )
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if not (self.status.text().startswith("Could not restore") or (self._workspace_metadata.get("profile_sync") or {}).get("status") == "conflict"):
+            self.status.setText(f"Opened {self.job_title} at {self.job_company}.")
         return True
 
     def _start(self, message, work, success):
@@ -649,11 +827,16 @@ class MainWindow(QMainWindow):
     @Slot(str)
     def _failed(self, message):
         self.worker, self._on_success = None, None
+        self._combine_documents = False
         self._set_busy(False)
         status = message or "The operation could not be completed."
         if self.result:
             status += " The previous build is still open."
         self.status.setText(status)
+
+    def build_documents(self):
+        self._combine_documents = True
+        self.build_resume()
 
     def build_resume(self):
         if self._analyzed_job != self.job.toPlainText().strip() or self.steps.currentIndex() != 1:
@@ -680,10 +863,24 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             self.status.setText(str(exc))
             return
+        from .workflow_support import input_signature
+        signature = input_signature(self._snapshot())
+        self.result = None
+        self.run_dir = None
+        self.export_button.setEnabled(False)
+        self.cover_button.setEnabled(False)
         folder = self.data_dir / "runs" / uuid4().hex
         def finished(result):
             self._reviewed_plan = plan is not None
+            self._result_signature = signature
             self.render_result(result, folder)
+            self._result_signature = input_signature(self._snapshot())
+            if not self.save_workspace():
+                return
+            if self._combine_documents:
+                self._combine_documents = False
+                if self._can_export():
+                    self.create_cover_letter()
 
         self._start("Building the resume…", lambda progress: run(request, folder, progress), finished)
 
@@ -691,7 +888,7 @@ class MainWindow(QMainWindow):
         self.result = result
         self.run_dir = Path(run_dir)
         returned = Profile.model_validate(result["profile"])
-        if self.profile != returned:
+        if self._current_settings().workflow_mode != "quick-part-time" and self.profile != returned:
             self.profile = returned
             self._dirty = True
             self._show_profile()
@@ -751,6 +948,8 @@ class MainWindow(QMainWindow):
         if details is None:
             return False
         self.job_company, self.job_title, self.job_posting_url = details
+        self.company_input.setText(self.job_company)
+        self.title_input.setText(self.job_title)
         self._dirty = True
         self._refresh_cover_status()
         return True
@@ -768,6 +967,15 @@ class MainWindow(QMainWindow):
                                self._current_settings(), posting, fast_default=True)
 
     def _refresh_cover_status(self):
+        if self._current_settings().workflow_mode == "quick-part-time":
+            from .workflow_support import input_signature, checked_cover
+            record = self._workspace_metadata.get("cover_letter")
+            current = self._can_export() and checked_cover(record, input_signature(self._snapshot()), self.result["report"].get("pdf_sha256"))
+            self.cover_status.setText("Cover letter ready for this checked resume." if current else
+                                     "Cover letter outdated. Rebuild and review it before using it." if record else
+                                     "Create a cover letter after checking the resume.")
+            return
+
         if not self._can_export():
             self.cover_status.setText("Build a checked resume before creating a cover letter.")
             return
@@ -785,19 +993,36 @@ class MainWindow(QMainWindow):
     def export_pdf(self):
         if not self._can_export() or self.worker is not None:
             return
+        self.job_company, self.job_title = self.company_input.text().strip(), self.title_input.text().strip()
         if (not self.job_company or not self.job_title) and not self.edit_application_details():
             return
+        managed = self._resume_destination()
+        path, _ = QFileDialog.getSaveFileName(self, "Save checked resume", str(managed), "PDF (*.pdf)")
+        if not path:
+            return
+        destination = Path(path)
+        if not destination.suffix:
+            destination = destination.with_suffix(".pdf")
         try:
-            destination = self._resume_destination()
             export_checked(self.run_dir, destination)
+            if destination.resolve() != managed.resolve():
+                try:
+                    export_checked(self.run_dir, managed)
+                except PermissionError:
+                    from .cover_letter import posting_subfolder
+                    managed = posting_subfolder(managed.parent, "role-" + self.run_dir.name[:24]) / RESUME_NAME
+                    export_checked(self.run_dir, managed)
         except (ValueError, OSError, KeyError) as exc:
             self.status.setText(f"Could not save the checked PDF: {exc}")
         else:
             self.save_workspace()
-            self.status.setText(f"Saved {destination.name}.")
+            self.status.setText(f"Saved {destination.name} and kept the JobPilot copy.")
             self._refresh_cover_status()
 
     def create_cover_letter(self):
+        self.job_company, self.job_title = self.company_input.text().strip(), self.title_input.text().strip()
+        if self._current_settings().workflow_mode == "quick-part-time":
+            return self._quick_cover_letter()
         if not self._can_export() or self.worker is not None:
             return
         if (not self.job_company or not self.job_title) and not self.edit_application_details():
@@ -821,6 +1046,72 @@ class MainWindow(QMainWindow):
         else:
             editor.exec()
             self._refresh_cover_status()
+
+    def _quick_cover_letter(self):
+        if not self._can_export() or self.worker is not None:
+            return
+        company = self.company_input.text().strip()
+        title = self.title_input.text().strip()
+        if not company or not title:
+            self.status.setText("Enter the company and position in Target job before creating a cover letter.")
+            self.steps.setCurrentIndex(0)
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Review cover letter")
+        dialog.resize(720, 640)
+        layout = QVBoxLayout(dialog)
+        editor = QPlainTextEdit()
+        checked_profile = Profile.model_validate(self.result["profile"])
+        if self._current_settings().workflow_mode == "quick-part-time":
+            from .cover_letter import quick_draft_text
+            from .models import Candidate
+            selected_path = self.run_dir / "selected.json"
+            chosen = json.loads(selected_path.read_text(encoding="utf-8")) if selected_path.is_file() else []
+            if isinstance(chosen, dict):
+                chosen = chosen.get("selected", [])
+            selected = [Candidate.model_validate(item) for item in chosen]
+            text = quick_draft_text(self.profile, company, title, self.job.toPlainText(), self.keywords.toPlainText(), self.availability_input.text().strip(), selected=selected)
+        else:
+            text = draft_text(checked_profile, company, title, self.keywords.toPlainText())
+        from .workflow_support import input_signature
+        previous = self._workspace_metadata.get("cover_letter") or {}
+        if previous.get("input_signature") == input_signature(self._snapshot()):
+            text = previous.get("text") or text
+        editor.setPlainText(text)
+        layout.addWidget(editor)
+        controls = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        controls.accepted.connect(dialog.accept)
+        controls.rejected.connect(dialog.reject)
+        layout.addWidget(controls)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        default = str(role_folder(company, title) / "Alnajjar_CoverLetter.pdf")
+        path, _ = QFileDialog.getSaveFileName(self, "Save cover letter PDF", default, "PDF (*.pdf)")
+        if not path:
+            return
+        destination = Path(path)
+        try:
+            export_cover_pdf(editor.toPlainText(), self.profile, destination)
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Could not save the cover letter: {exc}")
+        else:
+            if not self._record_cover_letter(destination, editor.toPlainText()):
+                return
+            self.status.setText(f"Saved {destination.name}.")
+
+    def _record_cover_letter(self, destination, text):
+        import hashlib
+        from .workflow_support import input_signature
+        self._workspace_metadata["cover_letter"] = {
+            "version": 1, "path": str(destination.resolve()), "text": text,
+            "pdf_sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
+            "resume_sha256": self.result["report"]["pdf_sha256"],
+            "run_id": self.run_dir.name, "input_signature": input_signature(self._snapshot()),
+        }
+        if not self.save_workspace():
+            return False
+        self._refresh_cover_status()
+        return True
 
     def configure_model(self):
         from .desktop_dialogs import edit_settings
