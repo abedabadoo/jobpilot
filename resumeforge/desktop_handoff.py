@@ -18,10 +18,18 @@ def channel_name() -> str:
     return "JobPilot-ResumeForge-" + sha256(identity.encode()).hexdigest()[:24]
 
 
+def socket_name(channel: str) -> str:
+    """Use a short Unix socket path regardless of macOS TMPDIR length."""
+    if sys.platform == "win32":
+        return channel
+    identity = f"{getpass.getuser()}\n{channel}"
+    return "/tmp/jp-rf-" + sha256(identity.encode()).hexdigest()[:24]
+
+
 def request_workspace(channel: str, workspace: Path) -> tuple[bool, str] | None:
     """Return None when no editor is listening, otherwise its response."""
     socket = QLocalSocket()
-    socket.connectToServer(channel)
+    socket.connectToServer(socket_name(channel))
     if not socket.waitForConnected(400):
         return None
     payload = json.dumps({"workspace": str(workspace)}).encode("utf-8") + b"\n"
@@ -39,7 +47,7 @@ def request_workspace(channel: str, workspace: Path) -> tuple[bool, str] | None:
 class EditorHandoff(QObject):
     def __init__(self, channel: str, role_root: Path, master: Path, open_workspace):
         super().__init__()
-        self.channel = channel
+        self.channel = socket_name(channel)
         self.role_root = Path(role_root).resolve()
         self.master = Path(master).resolve()
         self.open_workspace = open_workspace

@@ -4,6 +4,9 @@ import sys
 import time
 from uuid import uuid4
 
+import pytest
+
+pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication
 
 from resumeforge.desktop_handoff import EditorHandoff, request_workspace
@@ -49,3 +52,23 @@ def test_second_role_is_delivered_to_existing_editor(tmp_path, monkeypatch):
 
 def test_no_editor_returns_no_handoff(tmp_path):
     assert request_workspace("JobPilot-ResumeForge-test-" + uuid4().hex, tmp_path) is None
+
+
+def test_mac_socket_path_does_not_use_long_system_temporary_directory(monkeypatch):
+    from resumeforge.desktop_handoff import socket_name
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("TMPDIR", "/private/var/folders/" + "very-long-temporary-directory/" * 5)
+    channel = "JobPilot-ResumeForge-test-" + uuid4().hex
+    path = socket_name(channel)
+    assert path.startswith("/tmp/")
+    assert len(path.encode()) < 100
+    assert path == socket_name(channel)
+    assert path != socket_name(channel + "-other")
+
+
+def test_windows_named_pipe_identifier_is_unchanged(monkeypatch):
+    from resumeforge.desktop_handoff import socket_name
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert socket_name("sample-channel") == "sample-channel"

@@ -1,5 +1,5 @@
-ResumeForge 0.4.8
+ResumeForge 0.4.9
 https://github.com/abedabadoo/resumeforge
-commit ecfe9f50f1e37fc08bc7946d45bdb73fec96dd27
+commit 6fa6902bc94a10b294f4facf969191e845e2b8ad
 Shared module hashes: VENDORED_SHARED.json
 Integration override: desktop_window.py; JobPilot cover research/editor modules.

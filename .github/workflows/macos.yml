@@ -35,6 +35,8 @@ jobs:
       - name: Install native dependencies
         id: dependencies
         run: python -m pip install -e '.[dev,build]'
+      - name: Verify native editor socket handoff before the full suite
+        run: python -m pytest tests/test_resumeforge_handoff.py -q
       - name: Install test browser
         run: python -m playwright install chromium
       - name: Run platform and service regression tests

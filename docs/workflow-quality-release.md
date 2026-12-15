@@ -1,4 +1,4 @@
-# Workflow quality release — 0.4.8
+# Workflow quality release — 0.4.9
 
 Professional generation remains the default. Quick Part-Time is an explicit,
 workspace-specific mode; changing a posting's wording cannot silently change
@@ -38,3 +38,5 @@ were reproduced using the supplied handoff and synthetic regression cases. Nativ
 macOS validation runs in CI; no Mac installation is performed from Windows.
 
 Final cross-repository regression also preserves the existing product-name guard: evidence of GitHub Actions does not invent separate GitHub and Actions skills.
+
+Intel Mac handoff uses a short, owner-restricted Unix socket path rather than appending its identifier to the long system temporary directory. Native CI caught the original path-length failure; cross-process handoff is a required package regression.

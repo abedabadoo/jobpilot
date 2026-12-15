@@ -16,6 +16,69 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
+def check_editor_handoff(binary: Path, data: Path, env: dict, profile: dict, log: Path):
+    """Exercise the frozen Qt editor and its real cross-process local socket."""
+    import getpass
+    from hashlib import sha256
+
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtNetwork import QLocalServer
+
+    from resumeforge.desktop_handoff import request_workspace, socket_name
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    workspaces = []
+    for number, mode in ((9001, "quick-part-time"), (9002, "professional")):
+        workspace = data / "resumeforge" / f"job-{number}-0123456789ab"
+        workspace.mkdir(parents=True)
+        (workspace / "draft.json").write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "profile": profile,
+                    "settings": {"provider": "none", "workflow_mode": mode},
+                    "job_company": "Fictional Smoke Employer",
+                    "job_title": "Editor smoke",
+                }
+            )
+        )
+        workspaces.append(workspace)
+    identity = f"{getpass.getuser()}\n{binary.resolve()}"
+    channel = "JobPilot-ResumeForge-" + sha256(identity.encode()).hexdigest()[:24]
+    assert len(socket_name(channel).encode()) < 100
+    with log.open("wb") as stream:
+        editor = subprocess.Popen(
+            [str(binary), "--resumeforge-child", "--data-dir", str(workspaces[0])],
+            env=env,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            deadline = time.monotonic() + 40
+            while True:
+                if editor.poll() is not None:
+                    raise RuntimeError(log.read_text(errors="replace"))
+                reply = request_workspace(channel, workspaces[1])
+                if reply is not None:
+                    assert reply[0], reply[1]
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Packaged ResumeForge editor did not accept a role handoff")
+                app.processEvents()
+                time.sleep(0.2)
+            assert request_workspace(channel, workspaces[0]) == (True, "")
+        finally:
+            editor.terminate()
+            try:
+                editor.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                editor.kill()
+                editor.wait(timeout=5)
+            QLocalServer.removeServer(socket_name(channel))
+    print("Frozen ResumeForge editor accepted Quick and Professional workspace handoffs")
+    return True
+
+
 def check(application: Path, report: Path, *, gui: bool = False) -> dict:
     if sys.platform != "darwin":
         raise RuntimeError("Run the native Mac smoke check on macOS")
@@ -203,6 +266,9 @@ def check(application: Path, report: Path, *, gui: bool = False) -> dict:
                     assert result["gui"].get("ok") is True
                     assert result["gui"].get("frozen") is True
                     assert request("/api/health")["ok"] is True
+                    result["editor_handoff"] = check_editor_handoff(
+                        binary, data, env, profile, temporary / "editor.log"
+                    )
                 return result
             finally:
                 child.terminate()

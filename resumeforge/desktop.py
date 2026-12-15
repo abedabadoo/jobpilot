@@ -59,7 +59,7 @@ def main(argv=None) -> int:
     if combined:
         from PySide6.QtNetwork import QLocalServer
 
-        from .desktop_handoff import EditorHandoff
+        from .desktop_handoff import EditorHandoff, socket_name
 
         data_root = os.environ.get("JOBPILOT_DATA_DIR")
         role_root = Path(data_root) / "resumeforge" if data_root else args.data_dir.parent
@@ -69,7 +69,7 @@ def main(argv=None) -> int:
             if reply is not None and reply[0]:
                 return 0
             if sys.platform != "win32":
-                QLocalServer.removeServer(channel)
+                QLocalServer.removeServer(socket_name(channel))
             if not handoff.listen():
                 QMessageBox.warning(None, "ResumeForge", "Another ResumeForge editor is still starting.")
                 return 1

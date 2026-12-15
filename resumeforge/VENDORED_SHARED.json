@@ -1,12 +1,12 @@
 {
   "repository": "https://github.com/abedabadoo/resumeforge",
-  "version": "0.4.8",
-  "commit": "ecfe9f50f1e37fc08bc7946d45bdb73fec96dd27",
+  "version": "0.4.9",
+  "commit": "6fa6902bc94a10b294f4facf969191e845e2b8ad",
   "overrides": {
     "desktop_window.py": "JobPilot document synchronization and cover-letter research/editor integration"
   },
   "files": {
-    "__init__.py": "c8fd037329bc9f83bfe0fd3854a8747d6ad35ec176ba80c1aca3bc258883ca91",
+    "__init__.py": "7ca847635f84f29b5816cf31bc8854cb84f6dfc27b17c5dd133140de41f3b1e9",
     "models.py": "60637cb12ce5e00b9a2b363e87025fd7e1f3fd99e7e7718372ea2669871b4caa",
     "engine.py": "1215aa7134d8ac8cef41d43ff7e79b7e08ecc9cff64f40e7935178aa2acf9b24",
     "quick_analysis.py": "b085efb7688d952b0e503f0986a2eacc68e67c485afd0a68454f2992e7a546e7",
@@ -24,8 +24,8 @@
     "desktop_support.py": "bba47174e27b3d3886afe1918708ee45ec84186a864908bc04d7e4c59357e0c2",
     "profile_repair.py": "8c4004e404b104bde7714930ecc6149048da90bac8a423be7ec246781f2e8d92",
     "profile_sync.py": "c554c980cd52fedf14c82cdc8a15a1271dd73146a242b01c2b091683325c5549",
-    "desktop.py": "d22a15218b9610b3fb69cfc97815b43c53682a5060a03d7216383fced5157571",
-    "desktop_handoff.py": "cdba3ec17801c425a9b48121d58b33803ec9f4a1c5a0ddd1d348d9ef91d02691",
+    "desktop.py": "631253e5dc01c4226f9ecbdd5811f647a946de6b1b5da66eead4ebf7d946a755",
+    "desktop_handoff.py": "762ada6524971521a27218d701f4df2997281a005d6d567aa65cfdfd41d0496a",
     "cover_letter.py": "8184af713d6ad51027f0f86d61b0def0798440d72de0e15a0a535e92394ef84d"
   }
 }
