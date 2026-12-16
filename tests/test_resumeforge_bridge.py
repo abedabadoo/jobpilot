@@ -147,6 +147,42 @@ def test_reopening_an_existing_held_run_restores_its_preview(tmp_path):
     assert bridge.checked_run(workspace)["status"] == "needs_content"
 
 
+@pytest.mark.parametrize("version", ["0.4.8", "0.4.9", "0.4.10"])
+def test_legacy_automatic_resume_stays_checked_on_reopen(tmp_path, version):
+    master = tmp_path / "master"
+    master_draft(master)
+    data = tmp_path / "data"
+    workspace = bridge.prepare_workspace(data, role(), master_dir=master)
+    folder = run_result(workspace, "b" * 32)
+    path = workspace / "draft.json"
+    draft = json.loads(path.read_text(encoding="utf-8"))
+    draft["last_run"] = folder.name
+    fields = (
+        "profile",
+        "settings",
+        "job_description",
+        "keywords",
+        "edit_request",
+        "job_company",
+        "job_title",
+        "applicant_preferences",
+    )
+    original_inputs = {**{key: draft.get(key) for key in fields}, "engine_version": version}
+    draft["result_signature"] = hashlib.sha256(
+        json.dumps(original_inputs, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
+    path.write_text(json.dumps(draft), encoding="utf-8")
+    before = (folder / "resume.pdf").read_bytes()
+
+    bridge.prepare_workspace(data, role(), master_dir=master)
+    assert bridge.checked_run(workspace)["status"] == "ready"
+    assert (folder / "resume.pdf").read_bytes() == before
+
+    draft["edit_request"] = "Prioritize incident response instead of deployments."
+    path.write_text(json.dumps(draft), encoding="utf-8")
+    assert bridge.checked_run(workspace)["status"] == "outdated"
+
+
 def test_automatic_run_does_not_export_after_editor_saves_new_input(tmp_path, monkeypatch):
     from resumeforge import engine
 

@@ -1,17 +1,17 @@
 {
   "repository": "https://github.com/abedabadoo/resumeforge",
-  "version": "0.4.10",
-  "commit": "2b1a932d3fbf8eb5a27705a9c22452f81472f9c2",
+  "version": "0.4.11",
+  "commit": "25f9a2892e75c7bc7595995109a4d35da3a7cd7a",
   "overrides": {
     "desktop_window.py": "JobPilot document synchronization and cover-letter research/editor integration"
   },
   "files": {
-    "__init__.py": "0b7b398f7679b1b7bbd744d6edf725042578ccd32e01ad138a9b57a601fdf14e",
+    "__init__.py": "5b48dd92899f86838edaecae881020b5849cb15b5ecf7dcedef40a22daa961c8",
     "models.py": "60637cb12ce5e00b9a2b363e87025fd7e1f3fd99e7e7718372ea2669871b4caa",
     "engine.py": "7e656517ebc7341a7b9e2dc2e946557ce708a5b37165105d9d2d6c0e76b662ab",
     "quick_analysis.py": "71e3fbe5f97a638489d78ebc1953e9b46d6b19aba7a8ec77e5f65398c532ac2b",
     "quick_workflow.py": "8d0a9500bdb214bc14169c54e57c80043e212756c568f75d4ec23eea146cccb0",
-    "workflow_support.py": "3412bc5ff438585ba24dd0f46d1e10da52b6e5af129f3fc62af88d6d09aca56c",
+    "workflow_support.py": "3339175268c6402b08e006e28993e489e1fb783c9ac1c90093ade06eb7d0ffa4",
     "content_selection.py": "6fea837ce176bda3c1c293cc3b985446468b5e79a411791edeea3f5a70b2a725",
     "layout.py": "a891d68d2f13a3488e812d7403ad44e0347c143a78fbcd6c8009c85be6e98bef",
     "planning.py": "4d22bde2d1f7f6f3a12ea11b61bfb63fa51096bf07e70367e39c06e707005fe8",

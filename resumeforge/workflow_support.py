@@ -108,7 +108,7 @@ def resume_signature_matches(signature, draft):
         == _digest(
             {**{key: draft.get(key) for key in fields}, "engine_version": version}
         )
-        for version in {"0.4.9", __version__}
+        for version in {"0.4.8", "0.4.9", "0.4.10", __version__}
     )
 
 

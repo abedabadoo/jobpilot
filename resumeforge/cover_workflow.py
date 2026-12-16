@@ -484,8 +484,8 @@ class LetterWorkspace:
             path = Path(temporary) / LETTER_NAME
             try:
                 report = _typeset(self, text, path)
-                issue = " ".join(report["issues"])
-                pdf = path.read_bytes() if report["full_page_passed"] else None
+                issue = "" if report["geometry_passed"] else " ".join(report["issues"])
+                pdf = path.read_bytes() if report["geometry_passed"] else None
             except ValueError as exc:
                 issue, pdf = str(exc), None
             return self._commit(revision, {**draft, "text": text, "manually_edited": True, "issue": issue}, pdf)
@@ -530,6 +530,7 @@ class LetterWorkspace:
         contribution = next((prose for score, prose in related if score >= 2), "")
         paragraphs = []
         included = []
+        best = None
         for sentence, (_, employer) in sorted(ranked.items(), key=lambda item: -item[1][0]):
             terms = _words(sentence)
             if any((shared := len(terms & prior)) >= 7 and shared >= .55 * min(len(terms), len(prior))
@@ -542,13 +543,11 @@ class LetterWorkspace:
             if not sentence.endswith((".", "!", "?")):
                 sentence += "."
             paragraphs.append((employer, sentence))
-            if len(paragraphs) < 3:
-                included.append(terms)
-                continue
             body = [opening]
             for i in range(0, len(paragraphs), 2):
                 body.append(" ".join(text for _, text in paragraphs[i:i+2]))
             fits = False
+            candidate = None
             for extension in ([contribution], []) if contribution else ([],):
                 draft = LetterProse.model_construct(
                     paragraphs=[*body, *extension, closing], source_number=0)
@@ -556,13 +555,23 @@ class LetterWorkspace:
                 if _layout(self, text)[1].bottom_gap < -.1:
                     continue
                 fits = True
-                if _typeset(self, text, path)["full_page_passed"]:
+                report = _typeset(self, text, path)
+                if report["geometry_passed"] and candidate is None:
+                    candidate = text
+                if report["full_page_passed"]:
                     return text
             if not fits:
                 paragraphs.pop()
                 continue
             included.append(terms)
-        raise ValueError("The checked resume has too little distinct experience to fill a one-page cover letter.")
+            # Prefer more relevant accomplishments, retaining the richer
+            # version with a proposed contribution when both fit safely.
+            best = candidate or best
+        if best is not None:
+            report = _typeset(self, best, path)
+            if report["geometry_passed"]:
+                return best
+        raise ValueError("No selected accomplishments could be matched to the checked PDF. Reopen the checked resume and try again.")
 
     def generate(self, expected_revision, *, confirmed=False, instructions="", company_url="", progress=None):
         revision, previous = self.check_generation(expected_revision, confirmed, instructions)
@@ -621,7 +630,8 @@ class LetterWorkspace:
             expand = None
             correct = None
             rounds = max(4, self.settings.max_rounds) if settings.strategy == "laptop" else self.settings.max_rounds
-            for attempt in range(max(2, min(rounds, 5))):
+            attempts = max(2, min(rounds, 5))
+            for attempt in range(attempts):
                 if correct:
                     announce("Correcting specific claims while keeping the checked page fit…")
                     previous, feedback = correct
@@ -668,7 +678,9 @@ class LetterWorkspace:
                     else:
                         text = _merge_text(self, draft, sources)
                         report = _typeset(self, text, path)
-                        if report["full_page_passed"]:
+                        # Prefer the measured full-page draft, but do not reject
+                        # accurate prose solely for whitespace after refinement.
+                        if report["geometry_passed"] and (report["full_page_passed"] or attempt == attempts - 1):
                             announce("Checking the letter against the exact resume and public sources…")
                             review_input = {"company": self.company, "position": self.title,
                                             "posting": self.description[:3200], "final_resume": evidence,
@@ -689,4 +701,4 @@ class LetterWorkspace:
                                 expand = (draft, report["ink_bottom_gap_pt"])
                 data.pop("previous_letter", None)
                 data.update(previous_attempt=body[:4600], refine=issue)
-            raise ValueError("ResumeForge could not produce a grounded, full-page letter with the fixed template. " + issue)
+            raise ValueError("ResumeForge could not produce a checked letter. " + issue)

@@ -115,6 +115,31 @@ def test_laptop_letter_fits_achievements_from_new_checked_resume(
     assert len(pages) == 1 and title in pages[0].extract_text()
 
 
+@pytest.mark.parametrize("bullet_count", [1, 2, 3])
+def test_laptop_letter_accepts_concise_checked_experience(context, monkeypatch, bullet_count):
+    selected_path = context.run / "selected.json"
+    selected = json.loads(selected_path.read_text(encoding="utf-8"))[:bullet_count]
+    selected_path.write_text(json.dumps(selected), encoding="utf-8")
+    context.fast_default = True
+    context.settings = ModelSettings(provider="none")
+    monkeypatch.setattr(letters, "research", lambda *args: {"sources": [], "hiring_manager": None})
+    monkeypatch.setattr(
+        letters, "call_json", Mock(side_effect=AssertionError("unexpected inference"))
+    )
+
+    result = context.generate(0)
+
+    assert result["ready"] and result["current"]
+    text = PdfReader(context.letter).pages[0].extract_text()
+    assert len(PdfReader(context.letter).pages) == 1
+    assert context.title in text and context.company in text
+    for bullet in selected:
+        assert letters.clean(bullet["text"])[1:] in letters.clean(text)
+    assert context.resume.read_bytes() == context._pdf
+    edited = context.save(result["draft"]["text"], result["revision"])
+    assert edited["ready"] and context.state()["ready"]
+
+
 def test_letter_generation_edit_reopen_and_stale_resume(context, tmp_path, monkeypatch):
     draft, research = passing_prose(context, tmp_path)
     monkeypatch.setattr(letters, "research", lambda *args: research)
@@ -154,9 +179,9 @@ def test_letter_generation_edit_reopen_and_stale_resume(context, tmp_path, monke
 
     last_pdf = context.letter.read_bytes()
     short = context.save("Dear Hiring Team,\n\nShort wording.\n\nSincerely,", revised["revision"])
-    assert not short["ready"] and short["draft"]["manually_edited"]
+    assert short["ready"] and short["draft"]["manually_edited"]
     assert short["draft"]["text"].count("Short wording") == 1
-    assert context.letter.read_bytes() == last_pdf
+    assert context.letter.read_bytes() != last_pdf
 
     newer = context.run.with_name("2" * 32)
     shutil.copytree(context.run, newer)
@@ -180,6 +205,35 @@ def test_letter_generation_edit_reopen_and_stale_resume(context, tmp_path, monke
     )
     assert reopened.state()["exists"] and not reopened.state()["current"]
     assert reopened.state()["draft"]["text"] == short["draft"]["text"]
+
+
+def test_explicit_rewrite_accepts_a_checked_letter_without_bottom_padding(context, monkeypatch):
+    selected = json.loads((context.run / "selected.json").read_text(encoding="utf-8"))
+    draft = letters.LetterProse(
+        paragraphs=[
+            f"I am applying for the {context.title} position at {context.company}.",
+            "My relevant work includes this accomplishment: " + selected[0]["text"],
+            "I would welcome a conversation about the team's release automation priorities.",
+        ],
+        source_number=0,
+    )
+    context.settings = context.settings.model_copy(update={"max_rounds": 2})
+    monkeypatch.setattr(letters, "research", lambda *args: {"sources": [], "hiring_manager": None})
+
+    def model(*args, output_model, **kwargs):
+        if output_model is letters.LetterReview:
+            return {"issues": []}
+        if output_model is letters.LetterExpansion:
+            return {"additions": []}
+        return draft.model_dump()
+
+    monkeypatch.setattr(letters, "call_json", model)
+    result = context.generate(0, instructions="Keep the letter concise.")
+    assert result["ready"] and context.state()["ready"]
+    assert len(PdfReader(context.letter).pages) == 1
+    assert result["draft"]["text"] == letters._merge_text(
+        context, draft, {"sources": [], "hiring_manager": None}
+    )
 
 
 def test_rejected_claim_and_interrupted_rewrite_leave_the_previous_pdf(
