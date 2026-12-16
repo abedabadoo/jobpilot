@@ -18,6 +18,121 @@ def launcher_module():
     return module
 
 
+def test_normal_mac_startup_reuses_resource_root_worker_and_opens_window(tmp_path, monkeypatch):
+    """Reproduce the installed Mac's failure before show_dashboard is reached."""
+    from types import SimpleNamespace
+
+    launcher = launcher_module()
+    bundle = tmp_path / "JobPilot.app"
+    frameworks = bundle / "Contents/Frameworks"
+    resources = bundle / "Contents/Resources"
+    frameworks.mkdir(parents=True)
+    resources.mkdir()
+    executable = bundle / "Contents/MacOS/JobPilot"
+    executable.parent.mkdir()
+    executable.touch()
+    data = tmp_path / "data"
+    monkeypatch.setenv("JOBPILOT_DATA_DIR", str(data))
+    monkeypatch.setattr(launcher.sys, "platform", "darwin")
+    monkeypatch.setattr(launcher.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(launcher.sys, "_MEIPASS", str(frameworks), raising=False)
+    monkeypatch.setattr(launcher.sys, "executable", str(executable))
+    monkeypatch.setattr(launcher.sys, "argv", [str(executable)])
+    desktop = SimpleNamespace(owner=True, close=lambda: None)
+    monkeypatch.setattr(launcher, "DesktopInstance", lambda: desktop)
+    health = {
+        **launcher.service_identity.expected_identity({"source": resources}, data),
+        "source_root": str(resources),  # Existing 1.5.9 reports this physical path.
+        "ok": True,
+        "pid": 3169,
+    }
+    monkeypatch.setattr(launcher, "read_service_health", lambda: health)
+    monkeypatch.setattr(
+        launcher.service_identity,
+        "process_details",
+        lambda pid: {
+            "pid": pid,
+            "command": str(executable) + " --service-child --port 8765",
+        },
+    )
+    monkeypatch.setattr(
+        launcher, "start_child", lambda *a, **k: pytest.fail("Own healthy worker must be reused")
+    )
+    monkeypatch.setattr(
+        launcher,
+        "control_worker",
+        lambda *a, **k: pytest.fail("Own healthy worker must not be retired"),
+    )
+    errors, opened = [], []
+    monkeypatch.setattr(launcher, "notify_error", errors.append)
+    monkeypatch.setattr(launcher, "show_dashboard", lambda *args: opened.append(args))
+    assert launcher.main() == 0, errors
+    assert len(opened) == 1 and opened[0] == (False, data, desktop)
+
+
+@pytest.mark.parametrize("wrong_build", [False, True])
+def test_native_dashboard_verification_checks_real_startup_identity(
+    tmp_path, monkeypatch, wrong_build
+):
+    import sys
+    from types import SimpleNamespace
+
+    launcher = launcher_module()
+    bundle = tmp_path / "JobPilot.app"
+    data = tmp_path / "smoke/data"
+    report = tmp_path / "report.json"
+    paths = {
+        "source": str(bundle / "Contents/Frameworks"),
+        "desktop_exe": str(bundle / "Contents/MacOS/JobPilot"),
+        "python": str(bundle / "Contents/MacOS/JobPilot"),
+    }
+    health = {
+        **launcher.service_identity.expected_identity(
+            {"source": bundle / "Contents/Resources"}, data
+        ),
+        "ok": True,
+        "pid": 3169,
+    }
+    if wrong_build:
+        health["build_sha"] = "another-build"
+    monkeypatch.setenv("JOBPILOT_VERIFY_STARTUP", "1")
+    monkeypatch.setenv("JOBPILOT_NATIVE_SMOKE_ROOT", str(tmp_path / "smoke"))
+    monkeypatch.setenv("JOBPILOT_DATA_DIR", str(data))
+    monkeypatch.setattr(launcher, "app_paths", lambda: paths)
+    monkeypatch.setattr(launcher, "request_json", lambda *a, **k: health)
+    monkeypatch.setattr(
+        launcher.service_identity,
+        "process_details",
+        lambda pid: {"pid": pid, "command": paths["desktop_exe"] + " --service-child --port 54321"},
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "JobPilot",
+            "--verify-dashboard",
+            "--service-url",
+            "http://127.0.0.1:54321",
+            "--report",
+            str(report),
+        ],
+    )
+    calls = []
+
+    def verify(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setitem(
+        sys.modules, "jobpilot.desktop_check", SimpleNamespace(verify_dashboard=verify)
+    )
+    assert launcher.main() == (1 if wrong_build else 0)
+    result = json.loads(report.read_text(encoding="utf-8"))
+    assert bool(calls) is (not wrong_build)
+    if not wrong_build:
+        assert result["startup_verified"] is True
+
+
 def test_posix_children_are_detached_from_desktop_process_group(tmp_path, monkeypatch):
     launcher = launcher_module()
     monkeypatch.setattr(launcher.sys, "platform", "darwin")

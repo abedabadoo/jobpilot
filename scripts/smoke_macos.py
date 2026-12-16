@@ -120,6 +120,8 @@ def check(application: Path, report: Path, *, gui: bool = False) -> dict:
             "JOBPILOT_DATA_DIR": str(data),
             "JOBPILOT_TESTING": "0",
         }
+        if sys.platform == "darwin":
+            env["JOBPILOT_VERIFY_STARTUP"] = "1"
         diagnostic = temporary / "diagnostic.json"
         subprocess.run(
             [str(binary), "--diagnose", "--report", str(diagnostic)],
@@ -297,6 +299,8 @@ def check(application: Path, report: Path, *, gui: bool = False) -> dict:
                     gui_process.check_returncode()
                     assert result["gui"].get("ok") is True
                     assert result["gui"].get("frozen") is True
+                    if sys.platform == "darwin":
+                        assert result["gui"].get("startup_verified") is True
                     assert request("/api/health")["ok"] is True
                     assert result["gui"]["handoff"]["same_editor"] is True
                     result["editor_handoff"] = True

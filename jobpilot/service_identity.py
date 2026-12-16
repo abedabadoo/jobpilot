@@ -17,6 +17,25 @@ def _path(value):
     return os.path.normcase(str(Path(value).expanduser().resolve())) if value else ""
 
 
+def source_identity(value):
+    """Identify a Mac installation independently of PyInstaller's asset layout.
+
+    Module __file__ may resolve into Resources while _MEIPASS names Frameworks.
+    Only those two roots inside the same .app are aliases; data directories and
+    separate applications still require their own exact identity.
+    """
+    if not value:
+        return ""
+    root = Path(value).expanduser().resolve()
+    if (
+        root.name in {"Frameworks", "Resources"}
+        and root.parent.name == "Contents"
+        and root.parent.parent.suffix == ".app"
+    ):
+        root = root.parent.parent
+    return str(root)
+
+
 def expected_identity(paths, data):
     from . import __version__
     from ._release import BUILD_SHA
@@ -27,7 +46,7 @@ def expected_identity(paths, data):
         "protocol_version": PROTOCOL_VERSION,
         "capabilities": list(CAPABILITIES),
         "data_dir": str(Path(data).resolve()),
-        "source_root": str(Path(paths["source"]).resolve()),
+        "source_root": source_identity(paths["source"]),
     }
 
 
@@ -39,7 +58,10 @@ def compatibility_issues(actual, expected):
         if actual.get(field) != expected.get(field):
             issues.append(f"The background service {field} differs from this application.")
     for field in ("data_dir", "source_root"):
-        if _path(actual.get(field)) != _path(expected.get(field)):
+        normalize = (
+            (lambda value: _path(source_identity(value))) if field == "source_root" else _path
+        )
+        if normalize(actual.get(field)) != normalize(expected.get(field)):
             issues.append(f"The background service uses a different {field}.")
     capabilities = actual.get("capabilities")
     if (
@@ -98,9 +120,9 @@ def owns_service(health, paths, data, details, *, recorded_pid=None):
     )
     if not recognizable:
         return False
-    source_matches = bool(health.get("source_root")) and _path(health["source_root"]) == _path(
-        paths["source"]
-    )
+    source_matches = bool(health.get("source_root")) and _path(
+        source_identity(health["source_root"])
+    ) == _path(source_identity(paths["source"]))
     recorded = recorded_pid is not None and recorded_pid in {pid, details.get("parent_pid")}
     return source_matches or recorded
 

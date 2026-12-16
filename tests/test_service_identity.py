@@ -2,7 +2,12 @@
 
 import pytest
 
-from jobpilot.service_identity import compatibility_issues, owns_service, retire_service
+from jobpilot.service_identity import (
+    compatibility_issues,
+    expected_identity,
+    owns_service,
+    retire_service,
+)
 
 
 def identity(tmp_path):
@@ -21,6 +26,55 @@ def identity(tmp_path):
 def test_matching_identity_reuses_service(tmp_path):
     expected = identity(tmp_path)
     assert not compatibility_issues(dict(expected), expected)
+
+
+def test_mac_bundle_resource_and_framework_roots_identify_the_same_installation(tmp_path):
+    bundle = tmp_path / "JobPilot.app"
+    frameworks = bundle / "Contents/Frameworks"
+    resources = bundle / "Contents/Resources"
+    frameworks.mkdir(parents=True)
+    resources.mkdir()
+    data = tmp_path / "data"
+    desktop = expected_identity({"source": frameworks}, data)
+    worker = expected_identity({"source": resources}, data)
+    assert desktop["source_root"] == worker["source_root"] == str(bundle.resolve())
+    assert not compatibility_issues({"ok": True, **worker}, desktop)
+
+
+def test_mac_existing_159_worker_is_owned_without_a_recorded_pid_file(tmp_path):
+    bundle = tmp_path / "JobPilot.app"
+    paths = {
+        "source": str(bundle / "Contents/Frameworks"),
+        "desktop_exe": str(bundle / "Contents/MacOS/JobPilot"),
+        "python": str(bundle / "Contents/MacOS/JobPilot"),
+    }
+    health = {**identity(tmp_path), "source_root": str(bundle / "Contents/Resources")}
+    details = {"pid": 100, "command": paths["desktop_exe"] + " --service-child --port 8765"}
+    assert owns_service(health, paths, tmp_path / "data", details)
+    expected = {**health, "source_root": paths["source"]}
+    assert not compatibility_issues(health, expected)
+    other = tmp_path / "Other JobPilot.app/Contents/Resources"
+    assert not owns_service(
+        {**health, "source_root": str(other)}, paths, tmp_path / "data", details
+    )
+    assert compatibility_issues({**health, "source_root": str(other)}, expected)
+
+
+def test_nonbundle_resource_directories_remain_distinct(tmp_path):
+    expected = {**identity(tmp_path), "source_root": str(tmp_path / "source/Frameworks")}
+    actual = {**expected, "source_root": str(tmp_path / "source/Resources")}
+    assert compatibility_issues(actual, expected)
+
+
+def test_mac_bundle_alias_does_not_allow_a_different_workspace(tmp_path):
+    bundle = tmp_path / "JobPilot.app"
+    expected = {**identity(tmp_path), "source_root": str(bundle / "Contents/Frameworks")}
+    actual = {
+        **expected,
+        "source_root": str(bundle / "Contents/Resources"),
+        "data_dir": str(tmp_path / "other"),
+    }
+    assert any("data_dir" in issue for issue in compatibility_issues(actual, expected))
 
 
 @pytest.mark.parametrize(

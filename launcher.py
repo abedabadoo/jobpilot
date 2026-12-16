@@ -579,6 +579,26 @@ def main() -> int:
             url = validate_loopback(args.service_url)
             from jobpilot.desktop_check import verify_dashboard
 
+            startup_verified = False
+            if os.environ.get("JOBPILOT_VERIFY_STARTUP") == "1":
+                smoke_root = os.environ.get("JOBPILOT_NATIVE_SMOKE_ROOT")
+                smoke_data = Path(os.environ.get("JOBPILOT_DATA_DIR", "")).resolve()
+                if not smoke_root or not smoke_data.is_relative_to(Path(smoke_root).resolve()):
+                    raise RuntimeError(
+                        "Startup verification requires a disposable smoke workspace."
+                    )
+                paths = app_paths()
+                running = request_json("/api/health", base_url=url)
+                if not service_owned(running, paths, smoke_data):
+                    raise RuntimeError(
+                        "Startup verification could not establish service ownership."
+                    )
+                issues = service_identity.compatibility_issues(
+                    running, service_identity.expected_identity(paths, smoke_data)
+                )
+                if issues:
+                    raise RuntimeError("Startup verification: " + " ".join(issues))
+                startup_verified = True
             result = verify_dashboard(
                 url=url,
                 report_path=args.report,
@@ -588,6 +608,8 @@ def main() -> int:
                 else PosixDesktopInstance,
                 timeout=args.verify_timeout,
             )
+            if startup_verified:
+                result["startup_verified"] = True
         except Exception as error:
             result = {"ok": False, "loaded": False, "quit": False, "error": str(error)}
         args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
