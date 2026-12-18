@@ -598,7 +598,8 @@ def match_requirements(job, profile, *, title_points, senior, career_years):
                 f"The posting asks for {years:g}+ years. The saved employment dates are incomplete."
             )
             if years >= 5:
-                fit = min(fit, 79)
+                # Unverified experience carries more uncertainty as the minimum rises.
+                fit = min(fit, max(50, round(79 - 3 * (years - 5))))
         elif years > career_years:
             gap = years - career_years
             fit = min(fit, max(30, round(79 - 8 * gap)))
