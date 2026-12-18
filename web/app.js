@@ -697,18 +697,19 @@
   }
   function renderJobs() {
     if (!state) return;
-    const pool = state.jobs.filter((job) => !isApplied(job));
-    updateOptions(
-      $('sourceFilter'),
-      [...new Set(pool.map((job) => String(job.source || 'Unknown source')))].sort(),
-      'All sources',
-    );
+    const byId = new Map(state.jobs.map((job) => [job.id, job]));
+    const sourcesFor = (job) =>
+      [job, ...(job.alternate_posting_ids || []).map((id) => byId.get(id)).filter(Boolean)].map(
+        (row) => String(row.source || 'Unknown source'),
+      );
+    const pool = state.jobs.filter((job) => !isApplied(job) && !job.hidden_opportunity);
+    updateOptions($('sourceFilter'), [...new Set(pool.flatMap(sourcesFor))].sort(), 'All sources');
     const query = $('jobQuery').value.toLowerCase().trim(),
       source = $('sourceFilter').value;
     const jobs = sortedJobs(
       pool.filter(
         (job) =>
-          (source === 'all' || String(job.source || 'Unknown source') === source) &&
+          (source === 'all' || sourcesFor(job).includes(source)) &&
           `${job.title || ''} ${job.company || ''}`.toLowerCase().includes(query),
       ),
     );
@@ -1750,6 +1751,40 @@
       facts.append(fact);
     });
     content.append(facts);
+    const fitExplanation = job.fit_details;
+    if (fitExplanation && Object.keys(fitExplanation).length) {
+      const reasons = el('details', 'detail-section fit-explanation');
+      reasons.append(el('summary', '', 'How this fit was scored'));
+      const limit = fitExplanation.limits || [];
+      for (const message of limit) reasons.append(el('p', 'modal-note', message));
+      if (fitExplanation.minimum_years != null && limit.length === 0) {
+        reasons.append(
+          el(
+            'p',
+            'modal-note',
+            'Minimum experience in the posting is ' + fitExplanation.minimum_years + '+ years.',
+          ),
+        );
+      }
+      for (const [label, terms] of [
+        ['Supported by your profile', fitExplanation.supported],
+        ['Related experience', fitExplanation.transferable],
+        ['Requirements to verify', fitExplanation.unverified],
+      ]) {
+        if (terms?.length) reasons.append(el('p', 'modal-note', label + ' · ' + terms.join(', ')));
+      }
+      if (job.fit_recency_multiplier < 100) {
+        reasons.append(
+          el(
+            'p',
+            'modal-note',
+            job.qualification_fit + '% qualification match before the posting age adjustment.',
+          ),
+        );
+      }
+      reasons.open = limit.length > 0;
+      if (reasons.children.length > 1) content.append(reasons);
+    }
     const links = el('div', 'detail-links');
     const posting = externalJobLink(job, 'View job posting');
     posting.classList.add('button', 'secondary');
@@ -1762,6 +1797,30 @@
       links.append(apply);
     }
     content.append(links);
+    const variants = (job.alternate_posting_ids || [])
+      .map((alternateId) => state.jobs.find((item) => item.id === alternateId))
+      .filter(Boolean);
+    if (variants.length) {
+      const alternatives = el('details', 'detail-section');
+      alternatives.append(el('summary', '', 'Other postings and saved PDFs'));
+      const alternateLinks = el('div', 'detail-links');
+      for (const alternate of variants) {
+        const label = [
+          alternate.location,
+          alternate.source,
+          alternate.posted_at ? prettyDate(alternate.posted_at, true) : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        alternateLinks.append(
+          button(label || 'Review posting variant', 'secondary compact', 'file', () =>
+            showJob(alternate.id),
+          ),
+        );
+      }
+      alternatives.append(alternateLinks);
+      content.append(alternatives);
+    }
     if (job.source === 'email') {
       const research = job.alert_research || {};
       const labels = {

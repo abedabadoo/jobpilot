@@ -58,11 +58,13 @@ def test_minimum_fit_cannot_hide_eighty_plus_resume_roles(monitor_api, monkeypat
     response = client.post("/api/settings", headers=headers, json={"min_fit": 100})
     assert response.status_code == 200
     assert service.settings()["min_fit"] == 80
-    monkeypatch.setattr(service, "score_job", lambda *_: 85)
+    monkeypatch.setattr(service, "qualification_assessment", lambda *_: (80, {}))
     classified = service.classify_job(
-        posting("always-kept"), service.store.get("profile"), service.settings()
+        posting("always-kept", posted_at=service.store.now()),
+        service.store.get("profile"),
+        service.settings(),
     )
-    assert classified["fit"] == 85
+    assert classified["fit"] == 80
     assert classified["status"] != "skipped"
 
 

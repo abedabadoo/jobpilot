@@ -162,6 +162,14 @@ class Store:
                 # removed requisition. Retain only that minimal identity.
                 self._remember_removed(c, removed_id, identities)
                 return None
+            if (
+                payload.get("greenhouse_opening")
+                and c.execute(
+                    "SELECT 1 FROM removed_job_identities WHERE kind='opening' AND identity=?",
+                    (payload["greenhouse_opening"],),
+                ).fetchone()
+            ):
+                return None
             for existing_id, raw in c.execute("SELECT id,payload FROM jobs"):
                 existing = json.loads(raw)
                 if identities & self._identity_keys(existing):
@@ -183,7 +191,7 @@ class Store:
 
     def _refresh(self, connection, job_id, existing, incoming):
         existing["known_urls"] = sorted(self._known_urls(existing) | self._known_urls(incoming))
-        for key in ("employer_requisition_id", "ats_board", "public_job_id"):
+        for key in ("employer_requisition_id", "ats_board", "public_job_id", "greenhouse_opening"):
             if not existing.get(key) and incoming.get(key):
                 existing[key] = incoming[key]
         self._normalize_identity(existing)
@@ -251,6 +259,7 @@ class Store:
                 "note",
                 "fit",
                 "qualification_fit",
+                "fit_details",
                 "review_reason",
             ]:
                 if key in incoming:
@@ -275,6 +284,8 @@ class Store:
             existing["fit"] = incoming.get("fit", existing.get("fit", 0))
             if "qualification_fit" in incoming:
                 existing["qualification_fit"] = incoming["qualification_fit"]
+            if "fit_details" in incoming:
+                existing["fit_details"] = incoming["fit_details"]
         handoff = existing.get("browser_handoff") or {}
         manual_active = (
             handoff.get("mode") == "default_browser" and handoff.get("state") != "closed"
@@ -329,6 +340,7 @@ class Store:
             "provider_identity",
             "ats_board",
             "public_job_id",
+            "greenhouse_opening",
             "is_remote",
             "posting_source",
             "alert_research",
@@ -438,6 +450,67 @@ class Store:
             rows = c.execute("SELECT id,payload FROM jobs").fetchall()
         return sorted([self.decorate(i, json.loads(p)) for i, p in rows], key=rank_key)
 
+    def remember_openings(self, openings):
+        if not openings:
+            return
+        with self.lock, self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            for job_id, opening in openings.items():
+                row = c.execute("SELECT payload FROM jobs WHERE id=?", (job_id,)).fetchone()
+                if not row:
+                    continue
+                payload = json.loads(row[0])
+                if not payload.get("greenhouse_opening"):
+                    payload["greenhouse_opening"] = opening
+                    c.execute("UPDATE jobs SET payload=? WHERE id=?", (json.dumps(payload), job_id))
+
+    def grouped_jobs(self):
+        """Show a single opportunity per verified opening and keep all its saved records."""
+        jobs = self.jobs()
+        groups = {}
+        for job in jobs:
+            if opening := job.get("greenhouse_opening"):
+                groups.setdefault(opening, []).append(job)
+        if not groups:
+            return jobs
+        with self.lock, self.connect() as c:
+            removed = {
+                row[0]
+                for row in c.execute(
+                    "SELECT identity FROM removed_job_identities WHERE kind='opening'"
+                )
+            }
+        for opening, group in groups.items():
+            applied = any(
+                job.get("applied")
+                or job.get("manual_applied")
+                or job.get("status")
+                in {"confirmed", "manually_verified", "applied", "manual_applied", "completed"}
+                for job in group
+            )
+            visible = (
+                None
+                if opening in removed or applied
+                else max(
+                    group,
+                    key=lambda job: (
+                        job.get("status") != "skipped",
+                        bool(job.get("preparation_requested") or job.get("status") == "preparing"),
+                        job.get("is_remote") is True,
+                        bool(job.get("documents")),
+                        job["fit"],
+                        -job["id"],
+                    ),
+                )
+            )
+            for job in group:
+                job["hidden_opportunity"] = job is not visible
+                if len(group) > 1:
+                    job["alternate_posting_ids"] = [
+                        other["id"] for other in group if other is not job
+                    ]
+        return jobs
+
     def get_job(self, job_id):
         with self.lock, self.connect() as c:
             row = c.execute("SELECT payload FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -512,7 +585,10 @@ class Store:
                     "Finish this job's active work or browser handoff before removing it."
                 )
             self._preserve_job_ids(c)
-            self._remember_removed(c, job_id, self._identity_keys(payload, row[0]))
+            identities = self._identity_keys(payload, row[0])
+            if opening := payload.get("greenhouse_opening"):
+                identities.add(("opening", opening))
+            self._remember_removed(c, job_id, identities)
             c.execute("DELETE FROM jobs WHERE id=?", (job_id,))
         return {"deleted_count": 1, "deleted_ids": [job_id], "skipped_count": 0}
 

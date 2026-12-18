@@ -160,8 +160,8 @@ def test_verified_gmail_alert_builds_only_a_checked_resume(
     assert ("select", "INBOX", True) in mailbox
     (job,) = service.store.jobs()
     assert job["posting_source"] == "greenhouse"
-    assert job["description"] == description and job["fit"] == 80
-    assert job["qualification_fit"] == 80
+    assert job["description"] == description
+    assert job["fit"] == job["qualification_fit"] >= 80
     assert job["fit_recency_multiplier"] == 100
     assert job["fit_recency_basis"] == "posted"
     assert not service._automatic_resume_due({**job, "fit": 79})

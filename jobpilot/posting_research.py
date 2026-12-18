@@ -263,6 +263,8 @@ def research_employer_posting(job):
 
 
 def _ats_detail(url, company, *, fetch=None):
+    from .posting_identity import greenhouse_opening
+
     parts = urlsplit(url)
     host = parts.hostname
     if host in {"boards.greenhouse.io", "job-boards.greenhouse.io"}:
@@ -309,6 +311,7 @@ def _ats_detail(url, company, *, fetch=None):
             employer_requisition_id=str(record.get("requisition_id") or ""),
             ats_board=board,
             public_job_id=identity,
+            greenhouse_opening=greenhouse_opening(board, record.get("internal_job_id")),
         )
     location = (record.get("categories") or {}).get("location") or ""
     remote = record.get("workplaceType") == "remote"

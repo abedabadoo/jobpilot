@@ -29,7 +29,7 @@ import keyring
 import requests
 from bs4 import BeautifulSoup
 
-from .posting_identity import provider_identity
+from .posting_identity import greenhouse_opening, provider_identity
 
 log = logging.getLogger(__name__)
 _errors: list[dict] = []
@@ -900,6 +900,7 @@ def _board_jobs(source: str, board: str) -> list[dict]:
                 employer_requisition_id=str(row.get("requisition_id") or ""),
                 ats_board=board,
                 public_job_id=str(row.get("id", "")),
+                greenhouse_opening=greenhouse_opening(board, row.get("internal_job_id")),
             )
         elif source == "lever":
             job = _job(
@@ -1049,6 +1050,7 @@ def _greenhouse_catalog_board(board: str, profile: dict, settings: dict, *, canc
                 ),
                 ats_board=board,
                 public_job_id=str(row["id"]),
+                greenhouse_opening=greenhouse_opening(board, row["internal_job_id"]),
             )
             if job["url"] and job["title"]:
                 jobs.append(job)

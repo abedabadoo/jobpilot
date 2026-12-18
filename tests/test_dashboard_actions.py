@@ -552,3 +552,35 @@ def test_unknown_posting_dates_sort_last_in_both_directions(dashboard):
     posted.click()
     assert titles.all_text_contents() == ["Older", "Newer", "Unknown"]
     assert "date unknown" in page.locator('[data-job-id="3"] .fit-cell').get_attribute("title")
+
+
+def test_grouped_opening_can_be_found_by_either_source_and_review_its_other_posting(dashboard):
+    page = dashboard["page"]
+    primary = copy.deepcopy(dashboard["state"]["jobs"][0])
+    primary.update(
+        alternate_posting_ids=[2],
+        fit_details={
+            "minimum_years": 5,
+            "limits": ["The applicable minimum is 5+ years."],
+            "supported": ["Monitoring and logging"],
+        },
+    )
+    alternate = dict(
+        primary,
+        id=2,
+        location="Remote, USA",
+        source="Indeed",
+        hidden_opportunity=True,
+        alternate_posting_ids=[1],
+    )
+    dashboard["state"]["jobs"] = [primary, alternate]
+    page.reload(wait_until="networkidle")
+    expect(page.locator("#jobsBody tr")).to_have_count(1)
+    page.locator("#sourceFilter").select_option("Indeed")
+    expect(page.locator("#jobsBody tr")).to_have_count(1)
+    page.get_by_role("button", name="Review", exact=True).click()
+    expect(page.get_by_text("The applicable minimum is 5+ years.")).to_be_visible()
+    page.get_by_text("Other postings and saved PDFs", exact=True).click()
+    page.get_by_role("button", name="Remote, USA · Indeed", exact=False).click()
+    expect(page.locator("#modalContent")).to_have_attribute("data-job-id", "2")
+    expect(page.get_by_role("button", name="Open Resume PDF")).to_be_visible()

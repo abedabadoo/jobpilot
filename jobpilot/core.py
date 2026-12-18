@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
+from .qualifications import education_level, match_requirements, minimum_years, posting_lines
+
 TZ = ZoneInfo("America/New_York")
 BUCKET_LABELS = [
     "Posted today",
@@ -91,16 +93,28 @@ def _normal_title(value):
     return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
 
 
-def _documented_years(profile):
+def _senior_role(title):
+    return bool(
+        re.search(
+            r"\b(?:senior|sr|staff|principal|lead|director|vp|vice president|head of|architect)\b"
+            r"|\b(?:engineer|analyst|specialist|developer|administrator|consultant) (?:iii|iv|v|[345])\b",
+            title,
+        )
+    )
+
+
+def _documented_years(profile, now=None):
     """A dated career-span upper bound, not a claim of qualified experience."""
     intervals = []
-    for entry in profile.get("experience", []):
+    for entry in profile.get("experience") or []:
+        if not isinstance(entry, dict):
+            return None
         dates = []
         for key in ["start", "end"]:
             value = str(entry.get(key, "")).strip()
             date = None
             if key == "end" and value.lower() in ["present", "current"]:
-                date = datetime.now(TZ)
+                date = now.astimezone(TZ) if now else datetime.now(TZ)
             else:
                 for fmt in ["%B %Y", "%b %Y", "%Y-%m", "%Y-%m-%d"]:
                     try:
@@ -126,37 +140,25 @@ def _documented_years(profile):
     return sum(end - start for start, end in merged) / 12
 
 
-def _required_years(description):
-    requirements = []
-    pattern = r"\b(\d+(?:\.\d+)?)\s*(?:\+|[-–]\s*\d+)?\s*(?:years?|yrs?)\b"
-    for match in re.finditer(pattern, str(description).lower()):
-        prefix = re.split(
-            r"[.;\n]", str(description).lower()[max(0, match.start() - 90) : match.start()]
-        )[-1]
-        if re.search(
-            r"\b(preferred|desired|bonus|nice to have|optional)\b", prefix + match.group()
-        ):
-            continue
-        if re.search(r"\b(?:our|the)\s+(?:company|business|team)\b", prefix):
-            continue
-        requirements.append(float(match.group(1)))
-    return max(requirements) if requirements else None
+def _required_years(description, profile=None):
+    return minimum_years(posting_lines(str(description or "")), education_level(profile or {}))
 
 
-def experience_priority(job):
+def experience_priority(job, *, now=None):
     """Put recent, attainable roles ahead of fresh senior openings."""
     title = _normal_title(job.get("title"))
-    required = _required_years(job.get("description", ""))
-    senior = bool(
-        re.search(
-            r"\b(senior|sr|staff|principal|lead|director|vp|vice president|head of|architect)\b",
-            title,
-        )
+    analysis = job.get("fit_details")
+    required = (
+        analysis.get("minimum_years")
+        if isinstance(analysis, dict) and "minimum_years" in analysis
+        else _required_years(job.get("description", ""))
     )
+    senior = _senior_role(title)
     return (
         0
-        if freshness(effective_posting_date(job)[0]) <= 2
+        if freshness(effective_posting_date(job, now)[0], now) <= 2
         and not senior
+        and not (isinstance(analysis, dict) and analysis.get("limits"))
         and (required is None or required <= 4)
         else 1
     )
@@ -206,7 +208,7 @@ def role_assessment(job, profile, settings):
             "excluded",
             "Role is outside the configured career targets.",
         )
-    required = _required_years(job.get("description", ""))
+    required = _required_years(job.get("description", ""), profile)
     if required is not None:
         documented = _documented_years(profile)
         if documented is None:
@@ -222,42 +224,35 @@ def role_assessment(job, profile, settings):
     return "eligible", ""
 
 
-def qualification_score(job, profile, settings):
-    title = str(job.get("title", "")).lower()
-    text = (title + " " + str(job.get("description", ""))).lower()
+def qualification_assessment(job, profile, settings, *, now=None):
+    title = _normal_title(job.get("title"))
     roles = settings.get("target_roles", settings.get("search_titles", []))
-    relevant = any(
-        word in title
-        for word in [
-            "security",
-            "cyber",
-            "infosec",
-            "grc",
-            "compliance",
-            "soc analyst",
-            "incident response",
-            "devops",
-            "devsecops",
-            "cloud engineer",
-            "platform engineer",
-            "site reliability",
-            "forward deployed",
-            "fde",
-        ]
+    if isinstance(roles, str):
+        roles = [roles]
+    targeted = any(
+        re.search(r"\b" + re.escape(normal) + r"\b", title)
+        for role in roles
+        if (normal := _normal_title(role))
     )
-    title_score = 45 if any(str(r).lower() in title for r in roles) else (30 if relevant else 0)
-    skills = profile.get("skills", [])
-    matches = sum(str(s).lower() in text for s in skills)
-    skill_score = min(40, matches * 5)
-    senior = bool(
-        re.search(r"\b(senior|sr|principal|director|vice president|staff|lead|architect)\b", title)
+    related = re.search(
+        r"\b(?:security|cyber(?:security)?|infosec|grc|compliance|soc analyst|incident response|"
+        r"devops|devsecops|cloud|platform|infrastructure|site reliability|sre|forward deployed|fde)\b",
+        title,
     )
-    required = _required_years(job.get("description", ""))
-    years_penalty = min(25, max(0, (required or 0) - 3) * 5)
-    seniority = 5 if senior else 15
-    return max(
-        0, min(100, int(title_score + skill_score + (seniority if relevant else 0) - years_penalty))
+    if not (targeted or related):
+        return 0, {}
+    senior = _senior_role(title)
+    return match_requirements(
+        job,
+        profile,
+        title_points=34 if targeted else 30,
+        senior=senior,
+        career_years=_documented_years(profile, now),
     )
+
+
+def qualification_score(job, profile, settings, *, now=None):
+    return qualification_assessment(job, profile, settings, now=now)[0]
 
 
 # Percent multipliers in the same order as the five known-date buckets.
@@ -289,7 +284,7 @@ def adjusted_fit(job, base, now=None):
 
 
 def score_job(job, profile, settings, *, now=None):
-    return adjusted_fit(job, qualification_score(job, profile, settings), now)["fit"]
+    return adjusted_fit(job, qualification_score(job, profile, settings, now=now), now)["fit"]
 
 
 _US_STATES = dict(

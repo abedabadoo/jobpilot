@@ -1,7 +1,27 @@
 """Stable public posting identities, independent of employer requisition numbers."""
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
+
+
+def possible_greenhouse_route(url):
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.hostname in {
+        "grnh.se",
+        "boards.greenhouse.io",
+        "job-boards.greenhouse.io",
+    } or bool(parse_qs(parts.query).get("gh_jid"))
+
+
+def greenhouse_opening(board, internal_job_id):
+    board = str(board or "")
+    internal = str(internal_job_id or "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,100}", board) and re.fullmatch(r"\d{1,20}", internal):
+        return f"greenhouse:{board.lower()}:{internal}"
+    return None
 
 
 def provider_identity(job: dict) -> str | None:

@@ -31,11 +31,12 @@ from . import resumeforge_bridge, service_identity, updates
 from .assets import asset_directory
 from .autofill import ExtensionAPI
 from .core import (
+    adjusted_fit,
     canonical_url,
     eligibility,
     facts_map,
     freshness,
-    qualification_score,
+    qualification_assessment,
     role_assessment,
     score_job,
 )
@@ -46,6 +47,7 @@ from .local_profile import (
     sync_status,
 )
 from .platforms import SystemSleepInhibitor, application_data_dir
+from .posting_identity import possible_greenhouse_route
 from .store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -315,6 +317,11 @@ def classify_job(job, profile, conf):
         "description",
         "posted_at",
         "requisition_id",
+        "employer_requisition_id",
+        "provider_identity",
+        "ats_board",
+        "public_job_id",
+        "greenhouse_opening",
         "is_remote",
         "salary_min",
         "salary_max",
@@ -341,8 +348,8 @@ def classify_job(job, profile, conf):
     if role_status == "excluded":
         job.update(status="skipped", note=role_note)
         return job
-    job["qualification_fit"] = qualification_score(job, profile, conf)
-    job["fit"] = score_job(job, profile, conf)
+    job["qualification_fit"], job["fit_details"] = qualification_assessment(job, profile, conf)
+    job["fit"] = adjusted_fit(job, job["qualification_fit"])["fit"]
     geo, reason = eligibility(job, conf)
     if geo == "excluded":
         job.update(status="skipped", note=reason)
@@ -417,7 +424,16 @@ def refresh_qualification_scores(profile, conf):
     """Migrate saved scores once per formula/profile, not on every UI poll."""
     signature = sha256(
         json.dumps(
-            {"version": 4, "roles": conf["target_roles"], "skills": profile.get("skills", [])},
+            {
+                "version": 5,
+                "career_month": _search_clock().strftime("%Y-%m"),
+                "roles": conf["target_roles"],
+                "excluded_companies": conf.get("excluded_companies", []),
+                "profile": {
+                    key: profile.get(key)
+                    for key in ("skills", "experience", "education", "certifications")
+                },
+            },
             sort_keys=True,
         ).encode("utf-8")
     ).hexdigest()
@@ -425,21 +441,31 @@ def refresh_qualification_scores(profile, conf):
         if store.get("fit_scoring_signature") == signature:
             return False
         for job in store.jobs():
-            if job.get("applied") or job.get("status") in {
-                "confirmed",
-                "manually_verified",
-                "applied",
-                "preparing",
-                "applying",
-                "submitting",
-            }:
-                continue
             if (
+                job.get("applied")
+                or job.get("manual_applied")
+                or job.get("status")
+                in {
+                    "confirmed",
+                    "manually_verified",
+                    "applied",
+                    "manual_applied",
+                    "completed",
+                    "preparing",
+                    "applying",
+                    "submitting",
+                }
+            ):
+                continue
+            note = job.get("note")
+            automatic_skip = note == "Fit is below the configured search threshold." or (
                 job.get("source") == "email"
-                and job.get("status") == "skipped"
-                and job.get("note")
-                == "Location does not match the configured city or remote USA preference."
                 and (job.get("alert_research") or {}).get("state") == "verified"
+                and note == "Location does not match the configured city or remote USA preference."
+            )
+            if (
+                job.get("status") == "skipped"
+                and automatic_skip
                 and not (
                     job.get("documents") or job.get("uncertain") or _manual_handoff_active(job)
                 )
@@ -456,6 +482,7 @@ def refresh_qualification_scores(profile, conf):
                                 "review_reason",
                                 "fit",
                                 "qualification_fit",
+                                "fit_details",
                             ]
                         },
                     )
@@ -464,18 +491,21 @@ def refresh_qualification_scores(profile, conf):
                 company.casefold() for company in conf.get("excluded_companies", [])
             }
             if excluded_company or role_assessment(job, profile, conf)[0] == "excluded":
-                base = 0
+                base, details = 0, {}
             else:
-                base = qualification_score(job, profile, conf)
+                base, details = qualification_assessment(job, profile, conf)
             store.update_job(
-                job["id"], qualification_fit=base, fit=score_job(job, profile, conf) if base else 0
+                job["id"],
+                qualification_fit=base,
+                fit_details=details,
+                fit=adjusted_fit(job, base)["fit"],
             )
         store.set("fit_scoring_signature", signature)
         return True
 
 
 def discover_once():
-    from . import collectors
+    from . import collectors, greenhouse_openings
 
     with operation_admission:
         if (
@@ -510,6 +540,12 @@ def discover_once():
         conf["_greenhouse_learned_boards"] = store.get("greenhouse_learned_boards", [])
         conf["_search_title_cursor"] = store.get("search_title_cursor", 0)
         profile = store.get("profile")
+
+        def cancelled():
+            return (
+                discovery_cancel.is_set() or stop_event.is_set() or maintenance_requested.is_set()
+            )
+
         configured = conf.get("sources", ["indeed"])
         if isinstance(configured, str):
             configured = ["linkedin", "indeed"] if configured == "both" else [configured]
@@ -624,12 +660,17 @@ def discover_once():
             profile,
             progress=progress,
             checkpoint=checkpoint,
-            cancelled=lambda: (
-                discovery_cancel.is_set() or stop_event.is_set() or maintenance_requested.is_set()
-            ),
+            cancelled=cancelled,
         )
         for job in jobs:
             accept(job)
+        if conf.get("greenhouse_discovery") and not cancelled():
+            scan_slot = int(_search_clock().timestamp()) // (60 * conf["search_interval_minutes"])
+            store.remember_openings(
+                greenhouse_openings.learn_openings(
+                    store.jobs(), offset=scan_slot, cancelled=cancelled
+                )
+            )
         details = getattr(collectors, "get_last_search_result", lambda: {})()
         if details.get("greenhouse_next_cursor") is not None:
             store.set("greenhouse_cursor", details["greenhouse_next_cursor"])
@@ -1082,9 +1123,17 @@ def _automatic_resume_due(job: dict, *, now: datetime | None = None) -> bool:
     becomes eligible as soon as the ResumeForge profile is saved.
     """
 
-    if job.get("source") == "email" and (
-        job.get("description_missing") or job.get("needs_description_review")
+    if job.get("description_missing") or job.get("needs_description_review"):
+        return False
+    if (
+        worker["searching"]
+        and not job.get("greenhouse_opening")
+        and any(
+            isinstance(job.get(key), str) and possible_greenhouse_route(job[key])
+            for key in ("url", "source_url", "apply_url")
+        )
     ):
+        # Let discovery verify share links before queuing work for a variant.
         return False
     try:
         if float(job.get("fit") or 0) < AUTO_RESUME_MIN_FIT:
@@ -1154,8 +1203,9 @@ def process_document_queue():
         job = next(
             (
                 row
-                for row in store.jobs()
+                for row in store.grouped_jobs()
                 if row["status"] in ("queued", "prepared", "needs_review")
+                and not row.get("hidden_opportunity")
                 and _automatic_resume_due(row)
                 and not row.get("uncertain")
                 and not row.get("applied")
@@ -1395,7 +1445,7 @@ def state(include_keywords: bool = True):
         json.dumps(profile, sort_keys=True, ensure_ascii=False) if include_keywords else ""
     )
     jobs = []
-    for job in store.jobs():
+    for job in store.grouped_jobs():
         current = dict(job)
         if include_keywords:
             current["keywords"] = job_keywords(job, profile_json)

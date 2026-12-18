@@ -8,6 +8,7 @@ from jobpilot.core import (
     effective_posting_date,
     eligibility,
     freshness,
+    qualification_score,
     score_job,
     validate_selection,
 )
@@ -80,8 +81,9 @@ def test_fit_recency_does_not_boost_qualifications_or_guess_dates():
     job = {"title": "Security Engineer", "description": "AWS Python ISO 27001"}
     today = {**job, "posted_at": now.isoformat()}
     old = {**job, "posted_at": (now - timedelta(days=8)).isoformat()}
-    assert score_job(today, profile, conf, now=now) == 75
-    assert score_job(old, profile, conf, now=now) == 60
+    base = qualification_score(job, profile, conf, now=now)
+    assert score_job(today, profile, conf, now=now) == base
+    assert score_job(old, profile, conf, now=now) == (base * 80 + 50) // 100
     assert adjusted_fit(job, 90, now)["fit"] == 81
     for invalid in ("nonsense", "2026-10-13T16:00:00Z"):
         detail = adjusted_fit({"id": 1, "posted_at": invalid}, 90, now)
