@@ -616,6 +616,22 @@ class Store:
             c.execute("UPDATE problems SET payload=? WHERE id=?", (json.dumps(payload), problem_id))
             return {**payload, "id": problem_id}
 
+    def resolve_all_problems(self):
+        resolved = []
+        with self.lock, self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            timestamp = self.now()
+            for problem_id, raw in c.execute("SELECT id,payload FROM problems").fetchall():
+                payload = json.loads(raw)
+                if payload.get("resolved"):
+                    continue
+                payload.update(resolved=True, resolved_at=timestamp)
+                c.execute(
+                    "UPDATE problems SET payload=? WHERE id=?", (json.dumps(payload), problem_id)
+                )
+                resolved.append(problem_id)
+        return resolved
+
     @staticmethod
     def _cleanup_cutoff(cutoff):
         if not isinstance(cutoff, datetime) or cutoff.tzinfo is None or cutoff.utcoffset() is None:

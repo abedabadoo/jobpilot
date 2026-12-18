@@ -1,6 +1,23 @@
 from jobpilot.store import Store
 
 
+def test_resolve_all_problems_preserves_history_and_accepts_new_problems(tmp_path):
+    store = Store(tmp_path / "db.sqlite")
+    first = store.add_problem("First search failed", category="search")
+    second = store.add_problem("Document preparation failed", category="documents")
+    old = store.resolve_problem(store.add_problem("Earlier failure")["id"])
+    job = store.add_job({"url": "https://example.com/job", "status": "applied"})
+
+    assert set(store.resolve_all_problems()) == {first["id"], second["id"]}
+    assert Store(store.path).resolve_all_problems() == []
+    records = {row["id"]: row for row in store.problems()}
+    assert records[old["id"]] == old
+    assert len(records) == 3 and all(row["resolved"] for row in records.values())
+    assert store.get_job(job["id"])["status"] == "applied"
+    new = store.add_problem("First search failed", category="search")
+    assert not new["resolved"] and new["id"] != first["id"]
+
+
 def test_discovery_enrichment_keeps_active_normal_browser_handoff_held(tmp_path):
     s = Store(tmp_path / "db.sqlite")
     saved = s.add_job(

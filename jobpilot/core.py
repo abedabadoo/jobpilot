@@ -316,26 +316,81 @@ def _states_in_location(value):
 def eligibility(job, settings):
     """Apply known geographic preferences without guessing remote eligibility."""
     location = str(job.get("location", "")).lower()
+    description = str(job.get("description", ""))
     city = str(settings.get("location", "Cincinnati, OH")).split(",")[0].strip().lower()
     if city and city in location:
         return "eligible", ""
-    remote = bool(job.get("is_remote")) or "remote" in location
+    # These statements describe this job's workplace, unlike remote-team,
+    # remote-access or company-benefit references elsewhere in a posting.
+    office_required = re.search(r"\b(?:on[- ]?site|hybrid)\b", location) or re.search(
+        r"\b(?:this|the)\s+(?:role|position|job)\s+(?:is|requires|will require)\s+"
+        r"(?:(?:an?|fully|regular)\s+)?(?:on[- ]?site|hybrid|in[- ]office|not (?:a )?remote)\b"
+        r"|\bthis is (?:an? )?(?:on[- ]?site|hybrid) (?:role|position|job)\b",
+        description,
+        re.I,
+    )
+    role_remote = re.search(
+        r"\b(?:this|the)\s+(?:role|position|job)\s+is\s+(?:a\s+)?"
+        r"(?:(?:fully|100%)\s+)?remote\b"
+        r"(?!\s+(?:access|desktop|sensing|support|monitoring|control)\b)"
+        r"|\bthis\s+is\s+(?:a\s+)?(?:(?:fully|100%)\s+)?remote\s+(?:role|position|job)\b"
+        r"|\byour work is performed as a remote employee\b",
+        description,
+        re.I,
+    ) or re.search(
+        r"^remote\s+(?!(?:access|desktop|sensing|support|monitoring|control)\b)"
+        r"|[([]\s*remote\s*[)\]]|\s[-–]\s*remote\s*$",
+        str(job.get("title", "")),
+        re.I,
+    )
+    remote = not office_required and (
+        bool(job.get("is_remote")) or "remote" in location or role_remote
+    )
     if remote and settings.get("remote"):
         configured_states = _states_in_location(str(settings.get("location", "Cincinnati, OH")))
-        if "OH" in configured_states:
-            state, name = "OH", "Ohio"
-            if re.search(
-                r"\b(?:except|excluding|not available in|not eligible in)\s+(?:"
-                + re.escape(name)
-                + "|"
-                + state
-                + r")\b",
-                location,
-                re.I,
+        # Explicit candidate residence requirements override a posting's city
+        # label. A city on an otherwise nationwide remote job is not a state list.
+        scopes = re.findall(
+            r"\b(?:candidates?\s+(?:must\s+)?(?:be\s+)?(?:based|located|reside|live)"
+            r"|(?:open|limited|restricted|available)\s+(?:only\s+)?to\s+"
+            r"(?:candidates?\s+)?(?:based|located|residing|living)"
+            r"|remote(?:\s+(?:role|position|job))?\s+(?:based|located))\s+in\s+([^\n.!?]+)",
+            description,
+            re.I,
+        )
+        for scope in scopes:
+            allowed_text = re.split(r"\b(?:except|excluding)\b", scope, flags=re.I)[0]
+            allowed = _states_in_location(allowed_text)
+            if allowed and not configured_states.intersection(allowed):
+                return "excluded", "The remote hiring states do not include your configured state."
+            if not allowed and not re.search(
+                r"\b(?:us|usa|united states|u\.?s\.?a?\.?|north america)\b", scope, re.I
             ):
+                return "review", "The remote hiring region does not establish USA eligibility."
+        exclusions = r"\b(?:except|excluding|not available in|not eligible in)\s+"
+        state_term = r"(?:" + "|".join([*_US_STATES.values(), *_US_STATES]) + r")\b"
+        excluded_lists = re.findall(
+            exclusions
+            + "("
+            + state_term
+            + r"(?:\s*(?:,\s*(?:and|or)?|and|or|&|/)\s*"
+            + state_term
+            + ")*)",
+            location + " " + " ".join(scopes),
+            re.I,
+        )
+        excluded_states = set().union(
+            *(
+                _states_in_location(re.sub(r"\s+(?:and|or)\s+|[&/]", ",", states, flags=re.I))
+                for states in excluded_lists
+            )
+        )
+        for state in configured_states:
+            name = _US_STATES[state]
+            if state in excluded_states:
                 return "excluded", f"The listed remote location excludes {name}."
             remote_parts = [
-                part.strip()
+                re.split(exclusions, part, maxsplit=1, flags=re.I)[0].strip()
                 for part in str(job.get("location", "")).split(";")
                 if "remote" in part.lower()
             ]
@@ -353,6 +408,14 @@ def eligibility(job, settings):
                 if state not in allowed:
                     return "excluded", f"The listed remote hiring states do not include {name}."
         if re.search(r"\b(us|usa|united states|u\.?s\.?a?\.?|north america)\b", location):
+            return "eligible", ""
+        city_state = re.search(r",\s*(" + "|".join(_US_STATES) + r")\b", location, re.I)
+        if scopes or (
+            (role_remote or job.get("is_remote"))
+            and len(_states_in_location(location)) == 1
+            and city_state
+            and city_state[1].upper() in _states_in_location(location)
+        ):
             return "eligible", ""
         return (
             "review",

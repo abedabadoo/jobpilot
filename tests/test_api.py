@@ -26,6 +26,30 @@ def test_api_requires_mutation_token(tmp_path, monkeypatch):
     assert not client.get("/api/state").json()["settings"]["search_enabled"]
 
 
+def test_bulk_problem_resolution_requires_token_and_works_while_worker_is_busy(
+    tmp_path, monkeypatch
+):
+    client = api(tmp_path, monkeypatch)
+    from jobpilot import service
+
+    first = service.store.add_problem("Search source unavailable")
+    second = service.store.add_problem("Could not prepare documents")
+    route = "/api/problems/resolve-all"
+    assert client.post(route, json={}).status_code == 403
+    assert not any(row["resolved"] for row in client.get("/api/problems").json()["problems"])
+    token = {"X-JobPilot-Token": client.get("/api/session").json()["token"]}
+    service.application_lock.acquire()
+    try:
+        result = client.post(route, json={}, headers=token)
+    finally:
+        service.application_lock.release()
+    assert result.status_code == 200
+    assert set(result.json()["resolved_ids"]) == {first["id"], second["id"]}
+    assert result.json()["resolved_count"] == 2
+    assert all(row["resolved"] for row in client.get("/api/problems").json()["problems"])
+    assert client.post(route, json={}, headers=token).json()["resolved_count"] == 0
+
+
 def test_fresh_installation_uses_a_paused_fictional_sample_profile(tmp_path, monkeypatch):
     state = api(tmp_path, monkeypatch).get("/api/state").json()
     assert state["profile"]["sample_profile"] is True

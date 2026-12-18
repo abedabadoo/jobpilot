@@ -45,10 +45,10 @@
           <span data-icon="settings"></span>Preferences
         </button>
       </nav>
-      <button class="button secondary" id="globalCheckUpdates" type="button">
-        <span data-icon="refresh"></span>Check for updates
-      </button>
       <div class="sidebar-bottom">
+        <button class="button secondary" id="globalCheckUpdates" type="button">
+          <span data-icon="refresh"></span>Check for updates
+        </button>
         <div class="applied-summary">
           <span>Applications tracked</span><strong id="appliedTotal">0</strong
           ><small>Marked applied in your workspace</small>
@@ -165,7 +165,7 @@
             </table>
           </details>
         </section>
-        <div class="dashboard-grid">
+        <div class="dashboard-grid" id="opportunityLayout">
           <div class="dashboard-primary">
             <section class="panel queue-panel">
               <div class="panel-heading pipeline-heading">
@@ -174,6 +174,15 @@
                   <p>Recent roles near your experience level first.</p>
                 </div>
                 <div class="pipeline-actions">
+                  <button
+                    class="button secondary compact"
+                    id="toggleDetails"
+                    type="button"
+                    aria-controls="workerSidebar"
+                    aria-expanded="true"
+                  >
+                    <span data-icon="info"></span><span>Hide details</span>
+                  </button>
                   <button class="button secondary compact" id="cleanupJobs">
                     <span data-icon="trash"></span><span>Remove jobs 7+ days old</span></button
                   ><a
@@ -262,7 +271,11 @@
               </div>
             </section>
           </div>
-          <aside aria-label="Worker and search information" class="dashboard-aside">
+          <aside
+            aria-label="Worker and search information"
+            class="dashboard-aside"
+            id="workerSidebar"
+          >
             <section class="panel worker-panel">
               <div class="panel-heading">
                 <h2>Local worker</h2>
@@ -350,7 +363,12 @@
             <h1>Problems</h1>
             <p>Clear messages about searches, email alerts and documents.</p>
           </div>
-          <span class="result-count" id="problemCount"></span>
+          <div class="header-actions">
+            <span class="result-count" id="problemCount"></span>
+            <button class="button secondary" id="clearAllProblems" type="button" disabled>
+              <span data-icon="check"></span>Clear all problems
+            </button>
+          </div>
         </header>
         <div class="problems-list" id="problemsList"></div>
       </section>

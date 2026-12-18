@@ -137,6 +137,7 @@ a span[data-icon] {
   overflow-x: hidden;
 }
 .brand {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -172,6 +173,7 @@ a span[data-icon] {
   color: var(--muted);
 }
 nav {
+  flex-shrink: 0;
   display: grid;
   gap: 6px;
   min-width: 0;
@@ -216,8 +218,16 @@ nav {
   color: #ffe4b6;
 }
 .sidebar-bottom {
+  flex-shrink: 0;
   margin-top: auto;
   padding-top: 35px;
+}
+.sidebar-bottom #globalCheckUpdates {
+  width: 100%;
+  margin-bottom: 20px;
+}
+.dashboard-grid.details-collapsed {
+  grid-template-columns: minmax(0, 1fr);
 }
 .applied-summary {
   border: 1px solid var(--border);
@@ -1562,7 +1572,15 @@ option {
     width: 37px;
   }
   .sidebar-bottom {
+    display: block;
+    padding-top: 24px;
+  }
+  .sidebar-bottom > :not(#globalCheckUpdates) {
     display: none;
+  }
+  .sidebar-bottom #globalCheckUpdates {
+    width: auto;
+    margin-bottom: 0;
   }
   nav {
     display: flex;

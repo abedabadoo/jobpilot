@@ -234,6 +234,23 @@ def _linkedin_posting(soup, requested_url, final_url):
     if not (title and company and description):
         return None
     location = main.select_one(".topcard__flavor--bullet")
+    workplace = main.select_one(
+        ".workplace-type, .topcard__workplace-type, .jobs-unified-top-card__workplace-type, "
+        '[itemprop~="jobLocationType"]'
+    )
+    workplace = (
+        (workplace.get("content") or workplace.get_text(" ", strip=True)) if workplace else ""
+    )
+    workplace = {
+        "remote": "Remote",
+        "telecommute": "Remote",
+        "hybrid": "Hybrid",
+        "on-site": "On-site",
+        "onsite": "On-site",
+    }.get(workplace.casefold(), "")
+    label = location.get_text(" ", strip=True) if location else ""
+    if workplace:
+        label = "; ".join(filter(None, (label, workplace)))
     closed = any(
         "no longer accepting applications" in status.get_text(" ", strip=True).casefold()
         for status in main.select(".closed-job, .top-card-layout [class*=status]")
@@ -246,11 +263,12 @@ def _linkedin_posting(soup, requested_url, final_url):
         final_url,
         title.get_text(" ", strip=True),
         company.get_text(" ", strip=True),
-        location.get_text(" ", strip=True) if location else "",
+        label,
         str(description),
         (published.get("content") or published.get("datetime")) if published else None,
         requisition_id=identity,
         posting_closed=closed,
+        **({"is_remote": workplace == "Remote"} if workplace else {}),
     )
 
 

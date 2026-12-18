@@ -145,6 +145,14 @@ def dashboard():
             elif path == "/api/problems/10/resolve":
                 status = control["resolve_status"]
                 result = {"ok": True} if status == 200 else {"detail": "Please try again."}
+            elif path == "/api/problems/resolve-all":
+                status = control["resolve_status"]
+                ids = [row["id"] for row in state["problems"] if not row.get("resolved")]
+                result = (
+                    {"ok": True, "resolved_ids": ids, "resolved_count": len(ids)}
+                    if status == 200
+                    else {"detail": "Please try again."}
+                )
             elif path == "/api/artifact/open":
                 status = control["open_status"]
                 result = (
@@ -265,6 +273,95 @@ def test_failed_resolution_keeps_the_problem_available_to_retry(dashboard):
     expect(page.locator("#toast")).to_contain_text("Please try again.")
     expect(page.locator("#problemsList .problem-card")).to_have_count(1)
     expect(button).to_be_enabled()
+
+
+def test_bulk_clear_updates_immediately_and_ignores_stale_poll(dashboard):
+    page = dashboard["page"]
+    dashboard["state"]["problems"].append({**dashboard["state"]["problems"][0], "id": 11})
+    page.reload(wait_until="networkidle")
+    page.get_by_role("button", name="Problems", exact=True).click()
+    expect(page.locator("#problemsList .problem-card")).to_have_count(2)
+    control = page.get_by_role("button", name="Clear all problems", exact=True)
+    expect(control).to_be_visible(timeout=1000)
+    dashboard["hold_poll"]()
+    control.click()
+    expect(page.locator("#problemsList .problem-card")).to_have_count(0, timeout=1000)
+    expect(page.locator("#problemsNavCount")).to_be_hidden()
+    expect(control).to_be_disabled()
+    assert ("/api/problems/resolve-all", {}) in dashboard["calls"]
+    dashboard["release_poll"]()
+    expect(page.locator("#problemsList .problem-card")).to_have_count(0)
+    dashboard["state"]["problems"].append({**dashboard["state"]["problems"][0], "id": 12})
+    expect(page.locator("#problemsList .problem-card")).to_have_count(1, timeout=6000)
+    expect(control).to_be_enabled()
+
+
+def test_failed_bulk_clear_preserves_problems_and_allows_retry(dashboard):
+    dashboard["resolve_status"] = 500
+    page = dashboard["page"]
+    page.get_by_role("button", name="Problems", exact=True).click()
+    control = page.get_by_role("button", name="Clear all problems", exact=True)
+    expect(control).to_be_visible(timeout=1000)
+    control.click()
+    expect(page.locator("#toast")).to_contain_text("Please try again.")
+    expect(page.locator("#problemsList .problem-card")).to_have_count(1)
+    expect(control).to_be_enabled()
+
+
+@pytest.mark.parametrize("size", [(900, 1440), (900, 700), (600, 900)])
+def test_update_button_is_separated_from_preferences_and_reachable(dashboard, size):
+    page = dashboard["page"]
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    control = page.locator("#globalCheckUpdates")
+    control.scroll_into_view_if_needed()
+    expect(control).to_be_visible()
+    bounds = control.bounding_box()
+    preferences = page.locator('#navigation [data-view="settings"]').bounding_box()
+    assert bounds["y"] >= preferences["y"] + preferences["height"] + 24
+    assert bounds["y"] >= 0 and bounds["y"] + bounds["height"] <= size[1]
+    assert bounds["width"] > 0 and bounds["x"] + bounds["width"] <= size[0]
+
+
+def test_right_details_panel_collapses_expands_and_remembers_choice(dashboard):
+    page = dashboard["page"]
+    page.set_viewport_size({"width": 1700, "height": 1000})
+    panel = page.get_by_role("complementary", name="Worker and search information")
+    before = page.locator(".queue-panel").bounding_box()["width"]
+    control = page.get_by_role("button", name="Hide details", exact=True)
+    expect(control).to_be_visible(timeout=1000)
+    control.click()
+    expect(panel).to_be_hidden()
+    expect(page.locator("#toggleDetails")).to_have_attribute("aria-expanded", "false")
+    assert page.locator(".queue-panel").bounding_box()["width"] > before + 200
+    page.reload(wait_until="networkidle")
+    expect(panel).to_be_hidden()
+    page.get_by_role("button", name="Show details", exact=True).click()
+    expect(panel).to_be_visible()
+    expect(page.locator("#toggleDetails")).to_have_attribute("aria-expanded", "true")
+
+
+def test_details_toggle_still_works_without_browser_storage(dashboard):
+    page = dashboard["page"]
+    page.add_init_script(
+        "Object.defineProperty(window, 'localStorage', {get() {throw new Error('Storage unavailable');}})"
+    )
+    page.reload(wait_until="networkidle")
+    control = page.get_by_role("button", name="Hide details", exact=True)
+    control.click()
+    expect(page.locator("#workerSidebar")).to_be_hidden()
+    page.get_by_role("button", name="Show details", exact=True).click()
+    expect(page.locator("#workerSidebar")).to_be_visible()
+
+
+def test_worker_failure_is_not_displayed_as_ready(dashboard):
+    dashboard["state"]["worker"]["background_errors"] = {
+        "discovery": "Job search will retry automatically."
+    }
+    page = dashboard["page"]
+    page.reload(wait_until="networkidle")
+    expect(page.locator("#workerState")).to_have_text("Recovering")
+    expect(page.locator("#workerCurrent")).to_contain_text("retry automatically")
+    expect(page.locator("#workerDot")).to_have_class("dot amber")
 
 
 @pytest.mark.parametrize(

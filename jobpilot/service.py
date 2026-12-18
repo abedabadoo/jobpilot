@@ -3,6 +3,7 @@
 import argparse
 import csv
 import ctypes
+import errno
 import io
 import json
 import logging
@@ -165,6 +166,7 @@ cleanup_previews = {}
 cleanup_preview_lock = threading.RLock()
 email_sync_lock = threading.RLock()
 email_task_running = threading.Event()
+pending_preparations = {}
 server_instance = None
 worker = {
     "searching": False,
@@ -174,7 +176,33 @@ worker = {
     "last_search": store.get("last_search"),
     "last_error": None,
     "email_status": "Not configured",
+    "background_errors": {},
 }
+BACKGROUND_RETRY_SECONDS = 5
+
+
+def run_background(name, target):
+    labels = {
+        "discovery": "Job search",
+        "applications": "Resume preparation",
+        "health": "Worker monitoring",
+        "email": "Email monitoring",
+    }
+    while not stop_event.is_set():
+        worker["background_errors"].pop(name, None)
+        try:
+            target()
+        except Exception:
+            worker["background_errors"][name] = (
+                f"{labels.get(name, 'Background work')} encountered an error and will retry automatically."
+            )
+            try:
+                logging.exception("JobPilot %s loop stopped; restarting after a short delay", name)
+            except OSError:
+                pass  # A full log volume must not disable automatic recovery.
+        if stop_event.wait(BACKGROUND_RETRY_SECONDS):
+            return
+
 
 AUTO_RESUME_MIN_FIT = 80.0
 AUTO_RESUME_MAX_RETRIES = 3
@@ -389,7 +417,7 @@ def refresh_qualification_scores(profile, conf):
     """Migrate saved scores once per formula/profile, not on every UI poll."""
     signature = sha256(
         json.dumps(
-            {"version": 3, "roles": conf["target_roles"], "skills": profile.get("skills", [])},
+            {"version": 4, "roles": conf["target_roles"], "skills": profile.get("skills", [])},
             sort_keys=True,
         ).encode("utf-8")
     ).hexdigest()
@@ -406,6 +434,32 @@ def refresh_qualification_scores(profile, conf):
                 "submitting",
             }:
                 continue
+            if (
+                job.get("source") == "email"
+                and job.get("status") == "skipped"
+                and job.get("note")
+                == "Location does not match the configured city or remote USA preference."
+                and (job.get("alert_research") or {}).get("state") == "verified"
+                and not (
+                    job.get("documents") or job.get("uncertain") or _manual_handoff_active(job)
+                )
+            ):
+                refreshed = classify_job(job, profile, conf)
+                if refreshed["status"] != "skipped":
+                    store.update_job(
+                        job["id"],
+                        **{
+                            key: refreshed.get(key)
+                            for key in [
+                                "status",
+                                "note",
+                                "review_reason",
+                                "fit",
+                                "qualification_fit",
+                            ]
+                        },
+                    )
+                    continue
             excluded_company = str(job.get("company") or "").casefold() in {
                 company.casefold() for company in conf.get("excluded_companies", [])
             }
@@ -432,14 +486,6 @@ def discover_once():
             return
         worker["searching"] = True
         discovery_cancel.clear()
-    conf = settings()
-    conf["search_titles"] = conf["target_roles"]
-    conf["locations"] = [conf["location"]]
-    conf["_greenhouse_cursor"] = store.get("greenhouse_cursor", 0)
-    conf["_greenhouse_retry_queue"] = store.get("greenhouse_retry_queue", [])
-    conf["_greenhouse_learned_boards"] = store.get("greenhouse_learned_boards", [])
-    conf["_search_title_cursor"] = store.get("search_title_cursor", 0)
-    profile = store.get("profile")
     count_keys = ["checked", "imported", "existing", "filtered", "removed"]
     source_rows = {}
     result = {"status": "ok"}
@@ -456,6 +502,31 @@ def discover_once():
         )
 
     try:
+        conf = settings()
+        conf["search_titles"] = conf["target_roles"]
+        conf["locations"] = [conf["location"]]
+        conf["_greenhouse_cursor"] = store.get("greenhouse_cursor", 0)
+        conf["_greenhouse_retry_queue"] = store.get("greenhouse_retry_queue", [])
+        conf["_greenhouse_learned_boards"] = store.get("greenhouse_learned_boards", [])
+        conf["_search_title_cursor"] = store.get("search_title_cursor", 0)
+        profile = store.get("profile")
+        configured = conf.get("sources", ["indeed"])
+        if isinstance(configured, str):
+            configured = ["linkedin", "indeed"] if configured == "both" else [configured]
+        for name in configured:
+            if name in {
+                "indeed",
+                "linkedin",
+                "glassdoor",
+                "zip_recruiter",
+                "bayt",
+                "naukri",
+                "bdjobs",
+                "hellowork",
+            }:
+                source_row(name).update(
+                    status="pending", message="Waiting for this source to be searched."
+                )
         existing_jobs = store.jobs()
         if refresh_qualification_scores(profile, conf):
             existing_jobs = store.jobs()
@@ -625,17 +696,19 @@ def discover_once():
             detail=f"{type(exc).__name__}: {exc}",
         )
     finally:
-        finished = _search_clock().isoformat()
-        worker["last_search"] = finished
-        store.set("last_search", finished)
-        result.update(
-            finished_at=finished,
-            sources=list(source_rows.values()),
-            **{key: sum(row[key] for row in source_rows.values()) for key in count_keys},
-        )
-        store.set("last_search_result", result)
-        worker["searching"] = False
-        discovery_lock.release()
+        try:
+            finished = _search_clock().isoformat()
+            worker["last_search"] = finished
+            store.set("last_search", finished)
+            result.update(
+                finished_at=finished,
+                sources=list(source_rows.values()),
+                **{key: sum(row[key] for row in source_rows.values()) for key in count_keys},
+            )
+            store.set("last_search_result", result)
+        finally:
+            worker["searching"] = False
+            discovery_lock.release()
 
 
 def discovery_loop():
@@ -667,6 +740,29 @@ def _failed_resume_result(job: dict, workspace: str, result: dict | None = None)
     }
 
 
+def commit_prepared_resume(job, result, prior_note, keep_review, keep_applied):
+    job_id = job["id"]
+    documents = {"resumeforge_pdf": result["path"]}
+    current = store.get_job(job_id)
+    application = current.get("application")
+    extra = (
+        {"application": {**application, "documents": documents}}
+        if isinstance(application, dict)
+        else {}
+    )
+    store.update_job(
+        job_id,
+        status="applied" if keep_applied else "needs_review" if keep_review else "prepared",
+        documents=documents,
+        resumeforge=result,
+        **extra,
+        note=(prior_note + " ResumeForge resume is ready.").strip()
+        if keep_review
+        else "ResumeForge resume is ready.",
+    )
+    store.event(f"ResumeForge resume ready for {job['title']} at {job['company']}.")
+
+
 def prepare_job(job_id, preserve_review=False):
     with application_lock:
         if stop_event.is_set() or maintenance_requested.is_set():
@@ -687,40 +783,28 @@ def prepare_job(job_id, preserve_review=False):
         keep_review = preserve_review or prior_status == "needs_review"
         keep_applied = job.get("applied") and prior_status == "applied"
         worker["current"] = job["title"]
-        store.update_job(
-            job_id,
-            status="preparing",
-            preparation_requested=False,
-            preparation_prior_status=prior_status,
-            preparation_prior_note=prior_note,
-            note="ResumeForge is building the tailored resume.",
-        )
+        recovery = {
+            "job": job,
+            "result": None,
+            "prior_status": prior_status,
+            "prior_note": prior_note,
+            "keep_review": keep_review,
+            "keep_applied": keep_applied,
+        }
+        pending_preparations[job_id] = recovery
         try:
+            store.update_job(
+                job_id,
+                status="preparing",
+                preparation_requested=False,
+                preparation_prior_status=prior_status,
+                preparation_prior_note=prior_note,
+                note="ResumeForge is building the tailored resume.",
+            )
             result = resumeforge_bridge.build_resume(DATA, job)
+            recovery["result"] = result
             if result["status"] == "ready":
-                documents = {"resumeforge_pdf": result["path"]}
-                current = store.get_job(job_id)
-                application = current.get("application")
-                extra = (
-                    {"application": {**application, "documents": documents}}
-                    if isinstance(application, dict)
-                    else {}
-                )
-                store.update_job(
-                    job_id,
-                    status="applied"
-                    if keep_applied
-                    else "needs_review"
-                    if keep_review
-                    else "prepared",
-                    documents=documents,
-                    resumeforge=result,
-                    **extra,
-                    note=(prior_note + " ResumeForge resume is ready.").strip()
-                    if keep_review
-                    else "ResumeForge resume is ready.",
-                )
-                store.event(f"ResumeForge resume ready for {job['title']} at {job['company']}.")
+                commit_prepared_resume(job, result, prior_note, keep_review, keep_applied)
             else:
                 if result["status"] == "failed":
                     workspace = str(
@@ -735,6 +819,10 @@ def prepare_job(job_id, preserve_review=False):
                     note=(prior_note + " ResumeForge needs a revision before export.").strip(),
                 )
         except Exception as exc:
+            if isinstance(exc, sqlite3.Error) or (
+                isinstance(exc, OSError) and exc.errno in {errno.ENOSPC, errno.EDQUOT, errno.EIO}
+            ):
+                raise
             try:
                 workspace = resumeforge_bridge.workspace_path(DATA, job).name
             except (TypeError, ValueError):
@@ -775,7 +863,36 @@ def prepare_job(job_id, preserve_review=False):
             )
         finally:
             worker["current"] = None
+        pending_preparations.pop(job_id, None)
         return store.get_job(job_id)
+
+
+def recover_preparations():
+    if not pending_preparations:
+        return
+    with application_lock:
+        for job_id, record in list(pending_preparations.items()):
+            current = store.get_job(job_id)
+            if current and current.get("status") == "preparing":
+                result = record["result"] or {}
+                if result.get("status") == "ready" and resumeforge_bridge.checked_copy(
+                    result.get("path", ""), result.get("sha256", ""), DATA
+                ):
+                    commit_prepared_resume(
+                        record["job"],
+                        result,
+                        record["prior_note"],
+                        record["keep_review"],
+                        record["keep_applied"],
+                    )
+                else:
+                    store.update_job(
+                        job_id,
+                        status=record["prior_status"],
+                        preparation_requested=True,
+                        note=record["prior_note"],
+                    )
+            pending_preparations.pop(job_id, None)
 
 
 def apply_job(job_id):
@@ -1011,6 +1128,7 @@ def _automatic_resume_due(job: dict, *, now: datetime | None = None) -> bool:
 def process_document_queue():
     if stop_event.is_set() or maintenance_requested.is_set():
         return None
+    recover_preparations()
     assist_mode = settings()["application_mode"] == "assist"
     job = next(
         (
@@ -1095,6 +1213,7 @@ def health_loop():
     awake = False
     while not stop_event.is_set():
         conf = settings()
+        worker["heartbeat"] = store.now()
         try:
             if os.name == "nt":
                 # Request sleep prevention only on AC and only while enabled.
@@ -1171,7 +1290,9 @@ async def lifespan(app):
             ("health", health_loop),
             ("email", email_monitor_loop),
         ]:
-            threading.Thread(target=target, name=name, daemon=True).start()
+            threading.Thread(
+                target=run_background, args=(name, target), name=name, daemon=True
+            ).start()
         if settings()["remote_intervention_enabled"]:
             remote_runtime.start_async()
     yield
@@ -1288,7 +1409,7 @@ def state(include_keywords: bool = True):
         jobs.append(current)
     return {
         "metrics": store.metrics(),
-        "worker": dict(worker),
+        "worker": {**worker, "background_errors": worker["background_errors"].copy()},
         "jobs": jobs,
         "events": store.events(),
         "settings": {k: v for k, v in settings().items() if k != "data_dir"},
@@ -1746,6 +1867,12 @@ def guard_job_mutation(function):
 @app.get("/api/problems")
 def problems():
     return {"problems": store.problems()}
+
+
+@app.post("/api/problems/resolve-all")
+def resolve_all_problems():
+    resolved = store.resolve_all_problems()
+    return {"ok": True, "resolved_ids": resolved, "resolved_count": len(resolved)}
 
 
 @app.post("/api/problems/{problem_id}/resolve")
@@ -2637,6 +2764,8 @@ def email_status():
         "awaiting_research": 0,
         "unverified": 0,
         "closed": 0,
+        "dates_checked": 0,
+        "dates_found": 0,
     }
     return {
         **defaults,
@@ -2662,6 +2791,8 @@ def _save_email_result(result, imported=0, complete_task=False):
         "awaiting_research",
         "unverified",
         "closed",
+        "dates_checked",
+        "dates_found",
     ]
     summary = {key: result[key] for key in fields if key in result}
     result_state = result.get("state", "connected")
@@ -2686,6 +2817,23 @@ def _save_email_result(result, imported=0, complete_task=False):
 EMAIL_SCAN_INTERVAL = 15 * 60
 EMAIL_RESEARCH_BATCH = 6
 EMAIL_RESEARCH_RETRIES = (5 * 60, 30 * 60)
+EMAIL_RESEARCH_POLICY = 2
+EMAIL_DATE_RETRIES = (60 * 60, 24 * 60 * 60)
+
+
+def _email_attempts(research):
+    try:
+        return max(0, int(research.get("attempts") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _legacy_email_retry(research):
+    return (
+        research.get("state") == "unverified"
+        and "retry_at" in research
+        and research.get("retry_policy") != EMAIL_RESEARCH_POLICY
+    )
 
 
 def _email_pending(job):
@@ -2704,8 +2852,76 @@ def _email_due(job, now):
     research = job.get("alert_research") or {}
     return _email_pending(job) and (
         not research
-        or (research.get("state") == "pending" and (research.get("retry_at") or 0) <= now)
+        or (
+            (research.get("state") == "pending" or _legacy_email_retry(research))
+            and (research.get("retry_at") or 0) <= now
+        )
     )
+
+
+def _email_date_due(job, now):
+    research = job.get("date_research") or {}
+    return (
+        job.get("source") == "email"
+        and not job.get("posted_at")
+        and job.get("status") in {"queued", "prepared", "needs_review", "review_required"}
+        and not (
+            job.get("applied")
+            or job.get("uncertain")
+            or job.get("description_missing")
+            or job.get("needs_description_review")
+        )
+        and len(str(job.get("description") or "")) >= 80
+        and _email_attempts(research) <= len(EMAIL_DATE_RETRIES)
+        and (
+            research.get("retry_at")
+            or job.get("date_retry_at")
+            or (job.get("alert_research") or {}).get("date_retry_at")
+            or 0
+        )
+        <= now
+    )
+
+
+def _research_email_dates(job_id=None):
+    from .core import parse_date
+    from .posting_research import research_posting
+
+    result = {"dates_checked": 0, "dates_found": 0}
+    deadline = time.monotonic() + 30
+    candidates = [
+        job
+        for job in store.jobs()
+        if _email_date_due(job, time.time()) and (job_id is None or job["id"] == job_id)
+    ]
+    for job in candidates[:2]:
+        if stop_event.is_set() or time.monotonic() >= deadline:
+            break
+        previous = job.get("date_research") or {}
+        attempt = _email_attempts(previous) + 1
+        research = {"attempts": attempt, "checked_at": store.now(), "state": "unknown"}
+        value = None
+        try:
+            details = research_posting(job)
+            posted = parse_date(details.get("posted_at"))
+            if posted and posted <= datetime.now(timezone.utc):
+                value = details["posted_at"]
+                research["state"] = "verified"
+        except (OSError, ValueError):
+            research["state"] = "unavailable"
+        if value is None and attempt <= len(EMAIL_DATE_RETRIES):
+            research["retry_at"] = time.time() + EMAIL_DATE_RETRIES[attempt - 1]
+        with store.lock:
+            current = store.get_job(job["id"])
+            if not current or not _email_date_due(current, time.time()):
+                continue
+            changes = {"date_research": research}
+            if value:
+                changes["posted_at"] = value
+                result["dates_found"] += 1
+            store.update_job(job["id"], **changes)
+            result["dates_checked"] += 1
+    return result
 
 
 def _matching_employer_posting(alert, saved_jobs):
@@ -2744,13 +2960,23 @@ def _research_email_batch(job_id=None):
             else job["id"] == job_id and _email_pending(job)
         )
     ]
-    candidates.sort(key=lambda job: (-(job.get("fit") or 0), job["id"]))
+    candidates.sort(
+        key=lambda job: (
+            bool((job.get("alert_research") or {}).get("independent_checked_at")),
+            -(job.get("fit") or 0),
+            job["id"],
+        )
+    )
     verified = 0
     for job in candidates[:EMAIL_RESEARCH_BATCH]:
         if stop_event.is_set() or time.monotonic() >= deadline:
             break
         previous = job.get("alert_research") or {}
-        attempt = 1 if job_id is not None else int(previous.get("attempts") or 0) + 1
+        legacy = _legacy_email_retry(previous)
+        attempt = 1 if job_id is not None or legacy else _email_attempts(previous) + 1
+        independent_checked = (
+            None if job_id is not None or legacy else previous.get("independent_checked_at")
+        )
         state = "verified"
         duplicate = None
         try:
@@ -2768,8 +2994,14 @@ def _research_email_batch(job_id=None):
                     state = "duplicate"
                 except Exception:
                     pass
-            if state != "duplicate" and not independent_used and time.monotonic() < deadline:
+            if (
+                state != "duplicate"
+                and not independent_checked
+                and not independent_used
+                and time.monotonic() < deadline
+            ):
                 independent_used = True
+                independent_checked = store.now()
                 try:
                     independent = research_employer_posting(job)
                     if independent.get("status") == "verified" and independent.get("posting"):
@@ -2777,11 +3009,24 @@ def _research_email_batch(job_id=None):
                         state = "verified"
                 except (OSError, ValueError):
                     pass
+            if state == "unverified" and not independent_checked:
+                state = "pending"
         with store.lock:
             current = store.get_job(job["id"])
             if not current or not _email_pending(current):
                 continue
-            research = {"state": state, "attempts": attempt, "checked_at": store.now()}
+            research = {
+                "state": state,
+                "attempts": attempt,
+                "checked_at": store.now(),
+                "retry_policy": EMAIL_RESEARCH_POLICY,
+            }
+            if legacy or previous.get("legacy_attempts") is not None:
+                research["legacy_attempts"] = previous.get(
+                    "legacy_attempts", previous.get("attempts")
+                )
+            if independent_checked:
+                research["independent_checked_at"] = independent_checked
             if state in {"verified", "duplicate"}:
                 verified += 1
                 if duplicate:
@@ -2819,7 +3064,10 @@ def _research_email_batch(job_id=None):
                 )
             else:
                 if state == "pending":
-                    research["retry_at"] = time.time() + EMAIL_RESEARCH_RETRIES[attempt - 1]
+                    research["retry_at"] = (
+                        time.time()
+                        + EMAIL_RESEARCH_RETRIES[min(attempt - 1, len(EMAIL_RESEARCH_RETRIES) - 1)]
+                    )
                 store.update_job(
                     job["id"],
                     alert_research=research,
@@ -2898,6 +3146,7 @@ def _email_work(mode, config, job_id=None):
             )
             store.set("_email_next_poll", time.time() + delay)
         result["researched"] = (result.get("researched") or 0) + _research_email_batch(job_id)
+        result.update(_research_email_dates(job_id))
         jobs = store.jobs()
         pending = [job for job in jobs if _email_pending(job)]
         unverified = sum(
@@ -2955,7 +3204,7 @@ def email_monitor_loop():
         now = time.time()
         if now >= store.get("_email_next_poll", 0):
             _start_email("syncing")
-        elif any(_email_due(job, now) for job in store.jobs()):
+        elif any(_email_due(job, now) or _email_date_due(job, now) for job in store.jobs()):
             _start_email("researching")
 
 
@@ -2972,24 +3221,30 @@ def _start_email(mode, job_id=None):
                 raise HTTPException(409, "Wait for the active inbox or research task to finish.")
             return JSONResponse({"ok": True, "state": email_status()["state"]}, status_code=202)
         email_task_running.set()
-        prior = email_status()
-        if mode == "researching":
-            # Keep the last inbox result while the work uses only saved links.
-            prior["inbox_state"] = prior["state"]
-            prior["inbox_message"] = prior["message"]
-        store.set(
-            "email_sync",
-            {
-                **prior,
-                "state": mode,
-                "message": {
-                    "checking": "Checking the Gmail connection.",
-                    "syncing": "Reading job alerts from Gmail.",
-                    "researching": "Verifying public postings for saved alerts.",
-                }[mode],
-            },
-        )
-        threading.Thread(target=_email_work, args=(mode, dict(config), job_id), daemon=True).start()
+        try:
+            prior = email_status()
+            if mode == "researching":
+                # Keep the last inbox result while the work uses only saved links.
+                prior["inbox_state"] = prior["state"]
+                prior["inbox_message"] = prior["message"]
+            store.set(
+                "email_sync",
+                {
+                    **prior,
+                    "state": mode,
+                    "message": {
+                        "checking": "Checking the Gmail connection.",
+                        "syncing": "Reading job alerts from Gmail.",
+                        "researching": "Verifying public postings for saved alerts.",
+                    }[mode],
+                },
+            )
+            threading.Thread(
+                target=_email_work, args=(mode, dict(config), job_id), daemon=True
+            ).start()
+        except Exception:
+            email_task_running.clear()
+            raise
     return JSONResponse({"ok": True, "state": mode}, status_code=202)
 
 

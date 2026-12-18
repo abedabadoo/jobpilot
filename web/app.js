@@ -126,7 +126,9 @@
     toastTimer,
     detailSignature = '';
   let problemItems = [],
-    problemsAvailable = true;
+    problemsAvailable = true,
+    clearingProblems = false,
+    detailsCollapsed = false;
   let opportunitySort = { key: '', direction: '' };
   const resolvedProblems = new Set(),
     resolvingProblems = new Set();
@@ -745,11 +747,28 @@
   }
   function renderWorker() {
     const worker = state.worker || {};
-    $('workerState').textContent = worker.searching ? 'Checking job sources' : 'Ready';
-    $('workerDot').className = 'dot teal';
-    $('workerCurrent').textContent = worker.searching
-      ? 'New listings will appear in your opportunities.'
-      : 'JobPilot is running on this PC.';
+    const issues = Object.values(worker.background_errors || {});
+    const heartbeat = new Date(worker.heartbeat).getTime();
+    const stale =
+      worker.heartbeat &&
+      Number.isFinite(heartbeat) &&
+      Date.now() - heartbeat > 120000 &&
+      !worker.searching;
+    $('workerState').textContent = issues.length
+      ? 'Recovering'
+      : stale
+        ? 'Not responding'
+        : worker.searching
+          ? 'Checking job sources'
+          : 'Ready';
+    $('workerDot').className = `dot ${issues.length || stale ? 'amber' : 'teal'}`;
+    $('workerCurrent').textContent = issues.length
+      ? issues.join(' ')
+      : stale
+        ? 'The worker heartbeat is overdue. Saved opportunities remain available.'
+        : worker.searching
+          ? 'New listings will appear in your opportunities.'
+          : 'JobPilot is running on this PC.';
     $('heartbeat').textContent = relative(worker.heartbeat);
     $('searchNow').disabled = !connected;
     $('cancelSearch').hidden = !state?.worker?.searching;
@@ -855,6 +874,9 @@
             failed: 'Failed',
             partial: 'Partial results',
             empty: 'No matches',
+            pending: 'Waiting',
+            running: 'Searching',
+            cancelled: 'Cancelled',
           }[status] || status,
         );
         if (source.message)
@@ -875,6 +897,8 @@
     $('problemsNavCount').hidden = !open.length;
     $('problemsNavCount').textContent = number(open.length);
     $('problemCount').textContent = open.length ? `${open.length} to review` : '';
+    $('clearAllProblems').disabled =
+      clearingProblems || resolvingProblems.size > 0 || !problemsAvailable || !open.length;
     const items = open.map((problem) => {
       const card = el('article', 'panel problem-card'),
         body = el('div');
@@ -896,11 +920,12 @@
         el('time', '', prettyDate(problem.created_at, true)),
       );
       const resolve = button('Mark resolved', 'secondary compact', 'check');
-      resolve.disabled = resolvingProblems.has(String(problem.id));
+      resolve.disabled = clearingProblems || resolvingProblems.has(String(problem.id));
       resolve.addEventListener('click', async () => {
         const id = String(problem.id);
-        if (resolvingProblems.has(id)) return;
+        if (clearingProblems || resolvingProblems.has(id)) return;
         resolvingProblems.add(id);
+        $('clearAllProblems').disabled = true;
         resolve.disabled = true;
         try {
           await api(`/api/problems/${encodeURIComponent(problem.id)}/resolve`, {});
@@ -936,6 +961,32 @@
       items.push(empty);
     }
     $('problemsList').replaceChildren(...items);
+  }
+  async function clearAllProblems() {
+    if (clearingProblems || resolvingProblems.size) return;
+    clearingProblems = true;
+    renderProblems();
+    try {
+      const result = await api('/api/problems/resolve-all', {});
+      result.resolved_ids.forEach((id) => resolvedProblems.add(String(id)));
+      toast(`${number(result.resolved_count)} problems cleared.`);
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      clearingProblems = false;
+      renderProblems();
+    }
+  }
+  function setDetailsCollapsed(collapsed) {
+    detailsCollapsed = collapsed;
+    $('workerSidebar').hidden = collapsed;
+    $('opportunityLayout').classList.toggle('details-collapsed', collapsed);
+    const toggle = $('toggleDetails');
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.replaceChildren(
+      icon('info'),
+      el('span', '', collapsed ? 'Show details' : 'Hide details'),
+    );
   }
   function renderIdentity() {
     const profile = state.profile || {};
@@ -2025,6 +2076,20 @@
     });
   }
   hydrateIcons();
+  try {
+    setDetailsCollapsed(localStorage.getItem('jobpilot.detailsCollapsed') === 'true');
+  } catch (_) {
+    setDetailsCollapsed(false);
+  }
+  $('toggleDetails').addEventListener('click', () => {
+    setDetailsCollapsed(!detailsCollapsed);
+    try {
+      localStorage.setItem('jobpilot.detailsCollapsed', String(detailsCollapsed));
+    } catch (_) {
+      // The panel remains usable when browser storage is unavailable.
+    }
+  });
+  $('clearAllProblems').addEventListener('click', clearAllProblems);
   $('todayLabel').textContent = new Intl.DateTimeFormat(undefined, {
     weekday: 'short',
     month: 'short',
