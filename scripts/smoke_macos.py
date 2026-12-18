@@ -198,7 +198,11 @@ def check(application: Path, report: Path, *, gui: bool = False) -> dict:
                         "company": "Fictional Smoke Employer",
                         "url": "https://example.com/careers/jobpilot-smoke",
                         "posted_at": datetime.now(timezone.utc).isoformat(),
-                        "description": "Build AWS test environments, Python automation, GitHub Actions release pipelines, monitoring, Linux operations, and incident response.",
+                        "description": (
+                            "Build AWS test environments, Python automation, GitHub Actions release "
+                            "pipelines, monitoring, Linux operations, and incident response. "
+                            "Experience with Docker, Kubernetes, and Terraform."
+                        ),
                     },
                     dashboard_headers,
                 )
