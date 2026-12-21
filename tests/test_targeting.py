@@ -136,6 +136,69 @@ def test_business_age_does_not_become_candidate_experience_requirement():
     )
 
 
+@pytest.mark.parametrize(
+    ("title", "description"),
+    [
+        (
+            "Civil / Environmental Engineer (PE) — Energy Infrastructure",
+            "Lead civil engineering and landfill design, manage permits and code compliance.",
+        ),
+        (
+            "Infrastructure Engineer",
+            "Responsibilities\nDesign roads and stormwater drainage. Maintain documentation and building codes.",
+        ),
+        (
+            "Compliance Analyst",
+            "Responsibilities\nReview investment adviser advertising. Experience in Financial Services and a FINRA Series 7.",
+        ),
+        (
+            "Physical Security Systems Engineer",
+            "Configure CCTV and badge readers. Document networking and access control.",
+        ),
+    ],
+)
+def test_another_industry_cannot_pass_on_generic_infrastructure_or_compliance(title, description):
+    conf = {**SETTINGS, "target_roles": [*SETTINGS["target_roles"], "Cloud Engineer"]}
+    assert assess(title, description, settings=conf)[0] == "excluded"
+    assert core.score_job({"title": title, "description": description}, PROFILE, conf) == 0
+
+
+def test_valid_cloud_and_compliance_targets_remain_eligible():
+    conf = {**SETTINGS, "target_roles": [*SETTINGS["target_roles"], "Cloud Engineer"]}
+    assert (
+        assess(
+            "Infrastructure Engineer",
+            "Responsibilities\nDeploy Kubernetes and administer Linux servers on AWS.",
+            settings=conf,
+        )[0]
+        == "eligible"
+    )
+    assert (
+        assess(
+            "Compliance Analyst",
+            "Responsibilities\nMaintain ISO 27001 audit evidence and test information security controls at a bank.",
+            settings=conf,
+        )[0]
+        == "eligible"
+    )
+    assert (
+        assess(
+            "Civil / Environmental Engineer",
+            "Engineer civil infrastructure for permit approvals.",
+            settings={**conf, "target_roles": ["Civil / Environmental Engineer"]},
+        )[0]
+        == "eligible"
+    )
+    assert (
+        assess(
+            "OT Security Engineer, Physical Security and Building Systems",
+            "Harden operational technology devices and design associated network security controls.",
+            settings=conf,
+        )[0]
+        == "eligible"
+    )
+
+
 def test_unknown_career_dates_do_not_block_or_claim_zero_experience():
     profile = {"experience": [{"title": "Security Engineer", "start": "unknown", "end": "unknown"}]}
     status, note = assess("Security Engineer", "At least 5 years of experience required.", profile)
@@ -191,4 +254,55 @@ def test_washington_dc_remote_is_still_ambiguous_for_ohio_resident():
             {"location": "Washington, DC - Remote", "country": "USA", "is_remote": True}, SETTINGS
         )[0]
         == "review"
+    )
+
+
+@pytest.mark.parametrize(
+    ("location", "description"),
+    [
+        ("Remote - United Kingdom", ""),
+        ("Remote (UK)", "We work with customers in the United States."),
+        ("London, United Kingdom", "This is a remote role."),
+        ("Remote - Canada", ""),
+        ("Remote; Canada", ""),
+        ("Remote, EMEA", ""),
+        ("Remote", "Location\nThis role will be remote from the UK."),
+        ("United States", "Applicants must be based in India. This is a remote position."),
+        ("Remote - USA", "Candidates must be based in Canada."),
+        ("Remote", "Work location: Germany"),
+        ("Remote", "Location: Remote within the United States, except Ohio."),
+        ("Remote – UK/US", "Work location: remote from the UK only."),
+    ],
+)
+def test_foreign_only_remote_is_excluded_even_with_a_remote_flag(location, description):
+    status, _ = core.eligibility(
+        {"location": location, "description": description, "is_remote": True}, SETTINGS
+    )
+    assert status == "excluded"
+
+
+@pytest.mark.parametrize(
+    ("location", "description"),
+    [
+        ("Remote", "You will work with customers in the United Kingdom."),
+        ("Worldwide (Remote)", ""),
+        ("Remote - US or Canada", ""),
+        ("Remote, USA; Headquarters: London, UK", ""),
+        ("Remote", "This position is remote within the U.S."),
+        ("Remote", "Location: United States or Canada."),
+        ("Remote", "You will support remote access tools for our London team."),
+        ("Cincinnati, OH, USA", "Our company is headquartered in the United Kingdom."),
+    ],
+)
+def test_unrestricted_or_us_remote_is_not_blocked_by_a_foreign_mention(location, description):
+    status, _ = core.eligibility({"location": location, "description": description}, SETTINGS)
+    assert status == "eligible"
+
+
+def test_foreign_remote_title_scope_is_used_when_the_location_field_is_generic():
+    assert (
+        core.eligibility({"location": "Remote", "title": "DevOps Engineer (UK Remote)"}, SETTINGS)[
+            0
+        ]
+        == "excluded"
     )

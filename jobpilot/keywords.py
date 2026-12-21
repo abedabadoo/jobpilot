@@ -18,11 +18,19 @@ def _catalog(source):
 TOOLS = _catalog("""
 AWS|Amazon Web Services
 Azure|Microsoft Azure
+Azure DevOps|Azure DevOps Services|Azure Pipelines
 Google Cloud|Google Cloud Platform|GCP
 Terraform
 CloudFormation|AWS CloudFormation
 Kubernetes|K8s
+OpenShift|Red Hat OpenShift
 Docker
+Nutanix Cloud Platform|Nutanix platform|Nutanix solutions|Nutanix
+Nutanix Cloud Clusters (NC2)|Nutanix Cloud Clusters|Cloud Clusters (NC2)|Nutanix NC2|NC2
+Nutanix Acropolis Hypervisor (AHV)|Nutanix Acropolis Hypervisor|Nutanix AHV|Acropolis Hypervisor|AHV
+Nutanix Prism|Prism Central|Prism Element
+VMware vSphere|VMware ESXi|VMware|vSphere|ESXi
+VMware Cloud Foundation|VCF
 Ansible
 Pulumi
 Helm
@@ -60,6 +68,7 @@ BigQuery
 Redshift
 dbt
 Apache Spark|PySpark
+Palantir Foundry|Palantir
 Airflow|Apache Airflow
 Kafka|Apache Kafka
 Pandas

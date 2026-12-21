@@ -31,6 +31,7 @@ from . import resumeforge_bridge, service_identity, updates
 from .assets import asset_directory
 from .autofill import ExtensionAPI
 from .core import (
+    CITY_OR_REMOTE_MISMATCH,
     adjusted_fit,
     canonical_url,
     eligibility,
@@ -39,6 +40,7 @@ from .core import (
     qualification_assessment,
     role_assessment,
     score_job,
+    shares_search_state,
 )
 from .local_profile import (
     adopt_local_profile,
@@ -305,6 +307,52 @@ def job_keywords(job, profile_json=None):
     )
 
 
+def _assess_posting(job, profile, conf):
+    """Produce the same eligibility and score for saved and newly found postings."""
+    role_status, role_note = role_assessment(job, profile, conf)
+    geo, geo_note = eligibility(job, conf)
+    if job.get("id") and geo_note == CITY_OR_REMOTE_MISMATCH and shares_search_state(job, conf):
+        geo = "review"
+    company = str(job.get("company") or "").casefold()
+    excluded_company = company in {x.casefold() for x in conf.get("excluded_companies", [])}
+    unknown_alert = (
+        job.get("source") == "email"
+        and job.get("description_missing")
+        and (
+            job.get("title") in (None, "", "Job from email alert")
+            or job.get("alert_title_source") == "subject"
+        )
+    )
+    exclusion = (
+        "Company is excluded in preferences."
+        if excluded_company
+        else role_note
+        if role_status == "excluded" and not unknown_alert
+        else geo_note
+        if geo == "excluded" and not unknown_alert
+        else ""
+    )
+    if exclusion:
+        base, details = 0, {"limits": [exclusion]}
+    elif unknown_alert:
+        base, details = 0, {}
+    else:
+        base, details = qualification_assessment(job, profile, conf)
+    score = adjusted_fit({**job, "fit_details": details}, base)
+    return (
+        {
+            "opportunity_exclusion": exclusion,
+            "qualification_fit": base,
+            "fit_details": details,
+            "fit": score["fit"],
+        },
+        role_status,
+        role_note,
+        geo,
+        geo_note,
+    )
+
+
 def classify_job(job, profile, conf):
     fields = {
         "url",
@@ -337,22 +385,10 @@ def classify_job(job, profile, conf):
     }
     job = {k: v for k, v in job.items() if k in fields}
     job["status"] = "queued"
-    job["fit"] = 0
-    job["qualification_fit"] = 0
-    if job.get("company", "").casefold() in [
-        x.casefold() for x in conf.get("excluded_companies", [])
-    ]:
-        job.update(status="skipped", note="Company is excluded in preferences.")
-        return job
-    role_status, role_note = role_assessment(job, profile, conf)
-    if role_status == "excluded":
-        job.update(status="skipped", note=role_note)
-        return job
-    job["qualification_fit"], job["fit_details"] = qualification_assessment(job, profile, conf)
-    job["fit"] = adjusted_fit(job, job["qualification_fit"])["fit"]
-    geo, reason = eligibility(job, conf)
-    if geo == "excluded":
-        job.update(status="skipped", note=reason)
+    fields, role_status, role_note, geo, reason = _assess_posting(job, profile, conf)
+    job.update(fields)
+    if fields["opportunity_exclusion"]:
+        job.update(status="skipped", note=fields["opportunity_exclusion"])
         return job
     missing = (
         job.get("description_missing")
@@ -425,9 +461,12 @@ def refresh_qualification_scores(profile, conf):
     signature = sha256(
         json.dumps(
             {
-                "version": 5,
+                "version": 6,
                 "career_month": _search_clock().strftime("%Y-%m"),
                 "roles": conf["target_roles"],
+                "location": conf.get("location"),
+                "remote": conf.get("remote"),
+                "minimum_fit": conf.get("min_fit"),
                 "excluded_companies": conf.get("excluded_companies", []),
                 "profile": {
                     key: profile.get(key)
@@ -441,22 +480,7 @@ def refresh_qualification_scores(profile, conf):
         if store.get("fit_scoring_signature") == signature:
             return False
         for job in store.jobs():
-            if (
-                job.get("applied")
-                or job.get("manual_applied")
-                or job.get("status")
-                in {
-                    "confirmed",
-                    "manually_verified",
-                    "applied",
-                    "manual_applied",
-                    "completed",
-                    "preparing",
-                    "applying",
-                    "submitting",
-                }
-            ):
-                continue
+            updates, _, _, geo, _ = _assess_posting(job, profile, conf)
             note = job.get("note")
             automatic_skip = note == "Fit is below the configured search threshold." or (
                 job.get("source") == "email"
@@ -465,41 +489,47 @@ def refresh_qualification_scores(profile, conf):
             )
             if (
                 job.get("status") == "skipped"
-                and automatic_skip
+                and (automatic_skip or bool(job.get("opportunity_exclusion")))
                 and not (
-                    job.get("documents") or job.get("uncertain") or _manual_handoff_active(job)
+                    job.get("applied")
+                    or job.get("manual_applied")
+                    or job.get("documents")
+                    or job.get("uncertain")
+                    or _manual_handoff_active(job)
                 )
             ):
                 refreshed = classify_job(job, profile, conf)
                 if refreshed["status"] != "skipped":
-                    store.update_job(
-                        job["id"],
-                        **{
-                            key: refreshed.get(key)
-                            for key in [
-                                "status",
-                                "note",
-                                "review_reason",
-                                "fit",
-                                "qualification_fit",
-                                "fit_details",
-                            ]
-                        },
+                    updates.update(
+                        {key: refreshed.get(key) for key in ("status", "note", "review_reason")}
                     )
-                    continue
-            excluded_company = str(job.get("company") or "").casefold() in {
-                company.casefold() for company in conf.get("excluded_companies", [])
-            }
-            if excluded_company or role_assessment(job, profile, conf)[0] == "excluded":
-                base, details = 0, {}
-            else:
-                base, details = qualification_assessment(job, profile, conf)
-            store.update_job(
-                job["id"],
-                qualification_fit=base,
-                fit_details=details,
-                fit=adjusted_fit(job, base)["fit"],
-            )
+            elif (
+                geo == "eligible"
+                and not updates["opportunity_exclusion"]
+                and job.get("status") == "needs_review"
+                and job.get("review_reason") == "location_review"
+                and not (
+                    job.get("applied")
+                    or job.get("manual_applied")
+                    or job.get("uncertain")
+                    or _manual_handoff_active(job)
+                )
+                and str(note or "").startswith("Remote location eligibility is not established")
+            ):
+                tail = (
+                    str(note)
+                    .removeprefix(
+                        "Remote location eligibility is not established for USA; verify the employer requirements."
+                    )
+                    .strip()
+                )
+                updates.update(
+                    status="prepared" if job.get("documents") else "queued",
+                    note=tail,
+                    review_reason=None,
+                )
+            if any(job.get(key) != value for key, value in updates.items()):
+                store.update_job(job["id"], **updates)
         store.set("fit_scoring_signature", signature)
         return True
 
@@ -1123,7 +1153,11 @@ def _automatic_resume_due(job: dict, *, now: datetime | None = None) -> bool:
     becomes eligible as soon as the ResumeForge profile is saved.
     """
 
-    if job.get("description_missing") or job.get("needs_description_review"):
+    if (
+        job.get("opportunity_exclusion")
+        or job.get("description_missing")
+        or job.get("needs_description_review")
+    ):
         return False
     if (
         worker["searching"]
@@ -3152,7 +3186,11 @@ def _stage_email_alerts(alerts):
             alert.get("title") in (None, "", "Job from email alert")
             or alert.get("alert_title_source") == "subject"
         ) and classified.get("note") != "Company is excluded in preferences.":
-            classified.update(status="needs_review", note="Waiting for the public posting.")
+            classified.update(
+                status="needs_review",
+                note="Waiting for the public posting.",
+                opportunity_exclusion="",
+            )
         if classified["status"] == "skipped":
             counts["filtered"] += 1
             if canonical_url(classified["url"]) in routes:

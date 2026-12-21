@@ -670,7 +670,9 @@
             : job.fit_recency_basis === 'first_discovered'
               ? 'date unknown; time since first discovery'
               : 'date and discovery history unknown';
-      fitContent.title = `Qualification: ${job.qualification_fit}% × ${job.fit_recency_multiplier}% recency (${basis}) = ${score}% Fit`;
+      fitContent.title = Number.isFinite(job.fit_recency_cap)
+        ? `Qualification ${job.qualification_fit}% · ${basis} · ${score}% fit with the ${job.fit_recency_cap}% specialty cap`
+        : `Qualification: ${job.qualification_fit}% × ${job.fit_recency_multiplier}% recency (${basis}) = ${score}% Fit`;
       fitContent.setAttribute('aria-label', fitContent.title);
     }
     fit.append(fitContent);
@@ -1779,6 +1781,17 @@
             'p',
             'modal-note',
             job.qualification_fit + '% qualification match before the posting age adjustment.',
+          ),
+        );
+      }
+      if (Number.isFinite(job.fit_recency_cap)) {
+        reasons.append(
+          el(
+            'p',
+            'modal-note',
+            'This posting is capped at ' +
+              job.fit_recency_cap +
+              '% because the primary specialty is unverified and the posting is older than 24 hours or undated.',
           ),
         );
       }

@@ -13,12 +13,14 @@ _SECTIONS = {
         r"(?: (?:qualifications?|skills?(?: and experience)?|experience|requirements?|certifications?))?"
     ),
     "required": (
-        r"requirements?|qualifications|what you(?:'ll need| bring)|who you are|technical skills|"
+        r"requirements?|qualifications|what you(?:'ll need| bring)|you have|who you are|technical skills|"
         r"top skills(?: \(must have\))?|must[- ]haves?(?: qualifications?| skills?)?|"
-        r"job requirements|education and experience|"
+        r"job requirements|education and experience|experience|qualifications\s*&\s*skills|"
+        r"required skills and qualifications|"
         r"(?:minimum|basic|required|essential) (?:qualifications|skills|education|experience)"
         r"(?:\s*(?:\+|&|and|/)\s*(?:experience|qualifications|skills))?"
     ),
+    "stack": r"tools and technologies|technical stack|tech stack",
     "duties": (
         r"(?:key |job |primary |core |main |essential )?(?:responsibilities|duties)"
         r"(?:/responsibilities/accountabilities)?|essential functions|"
@@ -37,7 +39,12 @@ _HEADER = re.compile(
     re.I,
 )
 _PREFERRED = re.compile(
-    r"\b(?:prefer(?:red|ably)|desired|desirable|nice[- ]to[- ]have|a plus|bonus)\b", re.I
+    r"\b(?:prefer(?:red|ably)|desired|desirable|nice[- ]to[- ]have|a plus|bonus|optional|not required)\b",
+    re.I,
+)
+_REQUIRED = re.compile(
+    r"\(\s*required\s*\)|\bis (?:required|mandatory)\b|\bmust (?:have|hold|possess)\b",
+    re.I,
 )
 _OPTIONAL_PARENTHESIS = re.compile(r"\(([^()]+)\)")
 _BOILERPLATE = re.compile(
@@ -110,6 +117,12 @@ _ALTERNATIVE = re.compile(
     re.I,
 )
 _TECH_TENURE = re.compile(r"^\s*(?:of|in|using|working with)\s+", re.I)
+_TECH_EXPERIENCE = re.compile(
+    r"^(?:(?:hands[- ]on|practical|relevant|enterprise|professional|production)\s+)*"
+    r"(?:(?:experience\s+(?:with|using|in|on)\s+)|"
+    r"(?:administering|operating|supporting|deploying|configuring|with)\s+)?",
+    re.I,
+)
 _EXPERIENCE = re.compile(
     r"\b(?:experience|professional|hands[- ]on|background|working|minimum|"
     r"at least|must have|employment|career)\b",
@@ -124,8 +137,17 @@ _EQUIVALENT_DEGREE = re.compile(
 def _minimum_text(line):
     """Leave preferred items out of mixed required and preferred sentences."""
     return _OPTIONAL_PARENTHESIS.sub(
-        lambda item: "" if _PREFERRED.search(item[1]) else item[0], line
+        lambda item: (
+            ""
+            if _PREFERRED.search(item[1]) and not _PREFERRED.fullmatch(item[1].strip())
+            else item[0]
+        ),
+        line,
     )
+
+
+def _is_preferred(section, text):
+    return not _REQUIRED.search(text) and (section == "preferred" or bool(_PREFERRED.search(text)))
 
 
 def degree_level(text):
@@ -143,8 +165,9 @@ def minimum_years(lines, education_level=0):
     minimums = []
     for section, raw in lines:
         line = _minimum_text(raw)
-        if section == "preferred" or (
-            section != "required" and not (_EXPERIENCE.search(line) or _YEARS_RE.match(line))
+        if _is_preferred(section, line) or (
+            section != "required"
+            and not (_EXPERIENCE.search(line) or _YEARS_RE.match(line) or _REQUIRED.search(line))
         ):
             continue
         paths = []
@@ -154,6 +177,8 @@ def minimum_years(lines, education_level=0):
             # as preferred, while the minimum earlier on the line still applies.
             found = []
             for match in _YEARS_RE.finditer(part):
+                if _tenure_target(part, match):
+                    continue
                 prefix = part[: match.start()]
                 suffix = part[match.end() :]
                 if _PREFERRED.search(prefix) or re.match(
@@ -296,6 +321,15 @@ _ACTIVITIES = (
         "validation steps",
         "rollback steps",
     ),
+    ("IT service management", "ITSM", "ticketing systems", "ticketing system"),
+    (
+        "Production software engineering",
+        "production software",
+        "software engineering",
+        "production applications",
+        "production backend services",
+        "software development",
+    ),
     (
         "Containerization",
         "containers",
@@ -338,11 +372,8 @@ _ACTIVITIES = (
     ),
     (
         "Security compliance",
-        "compliance",
         "security audit",
         "audit readiness",
-        "compliance qualifications",
-        "compliance requirements",
         "security compliance",
     ),
 )
@@ -375,6 +406,7 @@ _RELATED = {
     "Active Directory": {"Microsoft Entra ID", "Access management"},
     "Authentication": {"Single sign-on", "Access management"},
     "Azure Government": {"Azure"},
+    "Azure DevOps": {"GitHub Actions", "GitLab CI", "CI/CD"},
     "Access management": {"Access reviews", "Single sign-on", "AWS IAM"},
     "Access reviews": {"Access management"},
     "Bash": {"Scripting", "Python", "Linux"},
@@ -393,7 +425,18 @@ _RELATED = {
     "Monitoring and logging": {"Datadog", "SIEM", "Splunk", "Incident response"},
     "Networking": {"Network security", "Firewalls", "AWS"},
     "Non-relational databases": {"MongoDB", "Redis"},
+    "Nutanix Cloud Platform": {
+        "Nutanix Cloud Clusters (NC2)",
+        "Nutanix Acropolis Hypervisor (AHV)",
+        "Nutanix Prism",
+    },
+    "Nutanix Cloud Clusters (NC2)": {
+        "Nutanix Cloud Platform",
+        "Nutanix Acropolis Hypervisor (AHV)",
+        "Nutanix Prism",
+    },
     "PowerShell": {"Scripting", "Python"},
+    "Production software engineering": {"Scripting", "Python", "REST APIs"},
     "SailPoint": {"Access management", "Identity governance"},
     "SCIM": {"Access management", "Single sign-on"},
     "Scripting": {"Python", "Bash", "PowerShell"},
@@ -420,11 +463,44 @@ _NEGATIVE_EVIDENCE = re.compile(
     re.I,
 )
 _TITLE_TOOLS = frozenset(entry[0] for entry in TOOLS) | {"Databricks administration"}
-_REQUIRED_WEIGHTS = {"required": 3, "duties": 2, "other": 1}
+_REQUIRED_WEIGHTS = {"required": 3, "duties": 2, "other": 1, "stack": 1}
+_SUPPORTING = frozenset(
+    {
+        "Technical documentation",
+        "Vendor coordination",
+        "Project management",
+        "Program management",
+        "Change management",
+        "Cross-functional collaboration",
+        "Stakeholder management",
+        "Process improvement",
+    }
+)
+_SPECIALIZED_PRODUCTS = frozenset(
+    {
+        "Okta",
+        "SailPoint",
+        "ServiceNow",
+        "Palantir Foundry",
+        "Databricks administration",
+        "Nutanix Cloud Platform",
+        "Nutanix Cloud Clusters (NC2)",
+        "VMware Cloud Foundation",
+    }
+)
+_HANDS_ON_WORK = re.compile(
+    r"\b(?:hands[- ]on|administ\w*|deploy\w*|operat\w*|configur\w*|implementation)\b", re.I
+)
+_EQUIVALENT_TOOL = re.compile(r"\bor (?:an? |another )?(?:comparable|similar|equivalent)\b", re.I)
 
 
 def _terms(text):
     return {_TERMS[m[0].casefold()] for m in _TERM_RE.finditer(text)}
+
+
+@lru_cache(maxsize=128)
+def _specialty_phrase(name):
+    return re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)", re.I)
 
 
 @lru_cache(maxsize=12)
@@ -436,16 +512,14 @@ def _experience_terms(skills, facts):
     return individual, performed
 
 
-def _profile_evidence(profile):
-    roles = profile.get("experience") or []
-    facts = tuple(
+def _profile_facts(profile):
+    return tuple(
         str(fact.get("text") or "") if isinstance(fact, dict) else str(fact)
-        for role in roles
+        for role in profile.get("experience") or []
         if isinstance(role, dict)
         for fact in (role.get("facts") or role.get("bullets") or [])
+        if not isinstance(fact, dict) or fact.get("confirmed") is not False
     )
-    skills = tuple(str(s) for s in (profile.get("skills") or []))
-    return _experience_terms(skills, facts)
 
 
 def _term_matches(line):
@@ -476,15 +550,19 @@ def _term_matches(line):
     return groups
 
 
-def _requirements(lines, title):
+def _requirements(lines, title, tenures):
     weights = {}
     preferred = set()
+    core_mentions = defaultdict(set)
+    hands_on_products = set()
     has_sections = any(section in {"required", "duties"} for section, _ in lines)
     for section, raw in lines:
         text = _minimum_text(raw)
-        if section == "preferred" or _PREFERRED.search(text):
+        if _is_preferred(section, text):
             preferred.update(_terms(raw))
             continue
+        if _REQUIRED.search(text):
+            section = "required"
         if (
             has_sections
             and section == "other"
@@ -495,16 +573,57 @@ def _requirements(lines, title):
             # Once a technology is a standalone requirement, listing it
             # again in a collection of examples cannot award extra credit.
             weights[group] = max(weights.get(group, 0), _REQUIRED_WEIGHTS[section])
-    specialty = _terms(title) & _TITLE_TOOLS
-    for term in specialty:
-        weights[frozenset({term})] = 4
+            if section in {"required", "duties"} and len(group) == 1:
+                core_mentions[next(iter(group))].add(text.casefold())
+                if (
+                    section == "required"
+                    and _HANDS_ON_WORK.search(text)
+                    and not _EQUIVALENT_TOOL.search(text)
+                ):
+                    hands_on_products.update(group)
+    title_products = _terms(title) & _TITLE_TOOLS
+    primary = {
+        term
+        for term in title_products
+        if term in core_mentions or any(term in group and len(group) == 1 for group in weights)
+    }
+    primary.update(
+        term
+        for term in _SPECIALIZED_PRODUCTS
+        if len(core_mentions.get(term, ())) >= 2 and term in (hands_on_products | tenures.keys())
+    )
+    # A supplier name may be new to the catalogue. Use a title qualifier only
+    # when the posting repeats that exact name in required hands-on work.
+    for term in re.findall(r"\(([^()]{2,65})\)|(?:\s[—–]\s)([^\n]{2,65})$", title):
+        name = next(part.strip() for part in term if part)
+        if _terms(name) or not re.search(
+            r"[a-z][A-Z]|\b[A-Z0-9]{2,8}\b|\b[A-Z][a-z]+\s+[A-Z]", name
+        ):
+            continue
+        if re.fullmatch(r"(?:REMOTE|HYBRID|ONSITE|FULL TIME|CONTRACT|W2|[IVX]+|\d+)", name, re.I):
+            continue
+        phrase = _specialty_phrase(name)
+        if any(
+            (section == "required" or _REQUIRED.search(raw))
+            and not _is_preferred(section, _minimum_text(raw))
+            and phrase.search(raw)
+            and re.search(
+                r"\b(?:hands[- ]on|administ\w*|deploy\w*|operat\w*|experience|configur\w*)\b",
+                raw,
+                re.I,
+            )
+            for section, raw in lines
+        ):
+            primary.add(name)
+    for term in primary:
+        weights[frozenset({term})] = 5
     singletons = {next(iter(group)) for group in weights if len(group) == 1}
     for group in list(weights):
         if len(group) > 1 and any(
             weights.get(frozenset({term}), 0) >= weights[group] for term in group & singletons
         ):
             del weights[group]
-    return weights, preferred, specialty
+    return weights, preferred, primary
 
 
 def _credential_gaps(lines, profile_level, certifications):
@@ -513,7 +632,7 @@ def _credential_gaps(lines, profile_level, certifications):
     recorded = {m[0].casefold() for m in _CREDENTIALS.finditer(" ".join(map(str, certifications)))}
     for section, raw in lines:
         text = _minimum_text(raw)
-        if section == "preferred" or _PREFERRED.search(text):
+        if _is_preferred(section, text):
             continue
         hard = section == "required" or re.search(r"\b(?:must|required|minimum)\b", text, re.I)
         if not hard:
@@ -533,29 +652,50 @@ def _credential_gaps(lines, profile_level, certifications):
     return missing_degree, list(dict.fromkeys(missing_certificates))
 
 
-def _technical_years_to_verify(lines, evidence):
-    missing = {}
+def _tenure_target(text, years):
+    suffix = text[years.end() :]
+    prefix = text[: years.start()]
+    after = _TECH_TENURE.match(suffix)
+    if after:
+        tail = _TECH_EXPERIENCE.sub("", suffix[after.end() :], count=1)
+        match = _TERM_RE.match(tail)
+        if match and not re.match(r"\s*[,/]|\s+or\b", tail[match.end() :], re.I):
+            term = _TERMS[match[0].casefold()]
+            return term if term in _TITLE_TOOLS else None
+    if re.search(r"[:–—]\s*$", prefix):
+        targets = _terms(prefix) & _TITLE_TOOLS
+        if len(targets) == 1:
+            return targets.pop()
+    return None
+
+
+def _technical_tenures(lines):
+    tenures = {}
     for section, raw in lines:
-        if section == "preferred":
-            continue
         text = _minimum_text(raw)
-        if _PREFERRED.search(text):
+        if _is_preferred(section, text):
             continue
         for years in _YEARS_RE.finditer(text):
-            suffix = text[years.end() :]
-            if not (start := _TECH_TENURE.match(suffix)):
-                continue
-            if not (tool := _TERM_RE.match(suffix, start.end())):
-                continue
-            term = _TERMS[tool[0].casefold()]
-            continuation = suffix[tool.end() :]
-            if (
-                term in _TITLE_TOOLS
-                and term not in evidence
-                and not re.match(r"\s*(?:[,/]|\bor\b)", continuation, re.I)
+            if term := _tenure_target(text, years):
+                token = years["years"].lower()
+                amount = float(_NUMBERS[token]) if token in _NUMBERS else float(token)
+                if term not in tenures or amount > tenures[term][0]:
+                    tenures[term] = (amount, years[0].strip())
+    return tenures
+
+
+def _demonstrated_tenure(facts, term, required):
+    for text in facts:
+        if term not in _terms(text) or _NEGATIVE_EVIDENCE.search(text):
+            continue
+        for match in _YEARS_RE.finditer(text):
+            if _tenure_target(text, match) == term or re.search(
+                r"\bfor\s+$", text[: match.start()], re.I
             ):
-                missing[term] = years[0].strip()
-    return missing
+                token = match["years"].lower()
+                if (float(_NUMBERS[token]) if token in _NUMBERS else float(token)) >= required:
+                    return True
+    return False
 
 
 def match_requirements(job, profile, *, title_points, senior, career_years):
@@ -563,8 +703,17 @@ def match_requirements(job, profile, *, title_points, senior, career_years):
     lines = posting_lines(str(job.get("description") or ""))
     level = education_level(profile)
     years = minimum_years(lines, level)
-    weights, preferred, specialty = _requirements(lines, title)
-    skills, work = _profile_evidence(profile)
+    tenures = _technical_tenures(lines)
+    weights, preferred, primary = _requirements(lines, title, tenures)
+    facts = _profile_facts(profile)
+    personal_skills = tuple(str(term) for term in profile.get("skills") or [])
+    skills, work = _experience_terms(personal_skills, facts)
+    for term in primary - _TITLE_TOOLS:
+        phrase = _specialty_phrase(term)
+        if any(phrase.search(skill) for skill in personal_skills):
+            skills = skills | {term}
+        if any(phrase.search(text) and not _NEGATIVE_EVIDENCE.search(text) for text in facts):
+            work = work | {term}
     evidence = skills | work
 
     def strength(term):
@@ -608,7 +757,7 @@ def match_requirements(job, profile, *, title_points, senior, career_years):
                 f"about {career_years:.1f} years."
             )
     elif senior and career_years is not None and career_years < 4:
-        fit -= 4
+        fit = min(fit - 4, 78)
         limits.append(
             "The posting is for a senior role and does not give a minimum number of years."
         )
@@ -622,18 +771,48 @@ def match_requirements(job, profile, *, title_points, senior, career_years):
     if certificates:
         fit = min(fit, 74)
         limits.append("Required certification to verify: " + "; ".join(certificates[:3]) + ".")
-    for term, tenure in _technical_years_to_verify(lines, evidence).items():
-        fit = min(fit, 79)
+    missing_primary = sorted(primary - evidence)
+    tenure_gaps = set()
+    for term, (amount, label) in tenures.items():
+        if term not in evidence:
+            tenure_gaps.add(term)
+            fit = min(fit, 79)
+            limits.append(
+                f"The posting requires {label} with {term}. The saved profile has no direct evidence for it."
+            )
+        elif not _demonstrated_tenure(facts, term, amount):
+            fit = min(fit, 79)
+            limits.append(
+                f"The posting requires {label} with {term}. The saved profile does not establish that duration."
+            )
+    if missing_primary:
+        fit = min(fit, 70)
+    if other_primary := [term for term in missing_primary if term not in tenure_gaps]:
         limits.append(
-            f"The posting requires {tenure} with {term}. The saved profile has no direct evidence for it."
+            "No direct evidence for the role's primary specialty: " + ", ".join(other_primary) + "."
         )
-    missing_specialty = sorted(term for term in specialty if strength(term) < 0.85)
-    if missing_specialty:
-        fit = min(fit, 69)
+    if fit > 64 and not any(term not in _SUPPORTING and strength(term) >= 0.63 for term in matched):
+        fit = 64
         limits.append(
-            "No direct evidence for the specialty in the job title: "
-            + ", ".join(missing_specialty)
-            + "."
+            "The overlap is mainly in supporting skills. The saved profile does not establish the core work."
+        )
+    if (
+        re.search(r"\b(?:software|backend|full[- ]stack) (?:engineer|developer)\b", title, re.I)
+        and any(
+            not _is_preferred(section, _minimum_text(text))
+            and "Production software engineering" in _terms(text)
+            and re.search(
+                r"\bbeyond (?:infrastructure|configuration|scripting)\b|\bproduction software\b",
+                text,
+                re.I,
+            )
+            for section, text in lines
+        )
+        and "Production software engineering" not in work
+    ):
+        fit = min(fit, 78)
+        limits.append(
+            "The core work is building and maintaining production software. The saved profile does not show that work directly."
         )
     if job.get("description_missing") or len(str(job.get("description") or "").strip()) < 80:
         fit = min(fit, 79)
@@ -647,6 +826,15 @@ def match_requirements(job, profile, *, title_points, senior, career_years):
         "documented_years": round(career_years, 1) if career_years is not None else None,
         "supported": [term for term in order if strength(term) >= 0.85][:6],
         "transferable": [term for term in order if 0 < strength(term) < 0.85][:5],
-        "unverified": [term for term in order if matched[term] >= 2 and strength(term) == 0][:6],
+        "unverified": list(
+            dict.fromkeys(
+                [
+                    *missing_primary,
+                    *sorted(tenure_gaps),
+                    *(term for term in order if matched[term] >= 2 and strength(term) == 0),
+                ]
+            )
+        )[:6],
+        "missing_primary_specialties": missing_primary,
         "limits": limits,
     }

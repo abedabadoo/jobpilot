@@ -260,6 +260,7 @@ class Store:
                 "fit",
                 "qualification_fit",
                 "fit_details",
+                "opportunity_exclusion",
                 "review_reason",
             ]:
                 if key in incoming:
@@ -286,6 +287,8 @@ class Store:
                 existing["qualification_fit"] = incoming["qualification_fit"]
             if "fit_details" in incoming:
                 existing["fit_details"] = incoming["fit_details"]
+            if "opportunity_exclusion" in incoming:
+                existing["opportunity_exclusion"] = incoming["opportunity_exclusion"]
         handoff = existing.get("browser_handoff") or {}
         manual_active = (
             handoff.get("mode") == "default_browser" and handoff.get("state") != "closed"
@@ -434,6 +437,8 @@ class Store:
 
     def decorate(self, job_id, payload):
         p = dict(payload, id=job_id)
+        if p.get("opportunity_exclusion"):
+            p["hidden_opportunity"] = True
         base = p.get("qualification_fit")
         if type(base) is int and 0 <= base <= 100:
             p.update(adjusted_fit(p, base))
@@ -492,7 +497,7 @@ class Store:
                 None
                 if opening in removed or applied
                 else max(
-                    group,
+                    (job for job in group if not job.get("opportunity_exclusion")),
                     key=lambda job: (
                         job.get("status") != "skipped",
                         bool(job.get("preparation_requested") or job.get("status") == "preparing"),
@@ -501,6 +506,7 @@ class Store:
                         job["fit"],
                         -job["id"],
                     ),
+                    default=None,
                 )
             )
             for job in group:

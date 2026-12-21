@@ -56,7 +56,7 @@ def test_location_preferences_do_not_apply_worldwide():
     assert eligibility({"location": "Remote - US"}, s)[0] == "eligible"
     assert eligibility({"location": "Cincinnati, Ohio"}, s)[0] == "eligible"
     assert eligibility({"location": "Paris, France"}, s)[0] == "excluded"
-    assert eligibility({"location": "Remote"}, s)[0] == "review"
+    assert eligibility({"location": "Remote"}, s)[0] == "eligible"
 
 
 @pytest.mark.parametrize(

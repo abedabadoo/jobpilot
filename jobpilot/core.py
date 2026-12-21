@@ -1,5 +1,7 @@
 import re
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from importlib.resources import files
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
@@ -164,22 +166,63 @@ def experience_priority(job, *, now=None):
     )
 
 
-def role_assessment(job, profile, settings):
-    """Gate role intent and explain experience gaps without blocking stretches."""
-    title = _normal_title(job.get("title"))
+_NON_IT_PROFESSION = re.compile(
+    r"\b(?:civil|environmental|geotechnical|structural|mechanical|"
+    r"transportation|traffic|stormwater|water resources?|wastewater|construction|"
+    r"drainage|facilities|manufacturing|buildings?) (?:engineer(?:ing)?|designer|inspector)\b"
+    r"|\b(?:physical security|loss prevention|protective services)\b"
+)
+_PHYSICAL_WORK = re.compile(
+    r"\b(?:grading and drainage|landfill|stormwater|wastewater|bridge design|"
+    r"roadway design|transportation design|building codes?|site remediation|geotechnical|"
+    r"construction documents|design roads|engineer of record|professional engineer license)\b",
+    re.I,
+)
+_COMPUTING_WORK = re.compile(
+    r"\b(?:software|digital infrastructure|data cent(?:er|re)|datacent(?:er|re)|cloud|"
+    r"aws|azure|google cloud|kubernetes|virtuali[sz]ation|linux|windows server|"
+    r"network security|enterprise networks?|tcp/ip|terraform|ci/cd|cyber(?:security)?|"
+    r"information security|infrastructure as code|it infrastructure)\b",
+    re.I,
+)
+_FINANCIAL_COMPLIANCE = re.compile(
+    r"\b(?:finra|securities industry|investment advis[eo]rs?|broker[- ]dealers?|"
+    r"financial services|money laundering|aml|kyc|trade surveillance|series (?:6|7|24|63|65|66))\b",
+    re.I,
+)
+_OTHER_REGULATORY_WORK = re.compile(
+    r"\b(?:osha|occupational health and safety|environmental compliance|food safety|"
+    r"drug safety|pharmacovigilance|medical device labeling|driver safety)\b",
+    re.I,
+)
+_TECH_COMPLIANCE = re.compile(
+    r"\b(?:cyber(?:security)?|information security|security compliance|security controls?|"
+    r"it (?:compliance|audit|risk|controls?)|soc ?2|iso(?:/iec)? ?27001|nist|"
+    r"fedramp|pci[ -]dss|technology risk|grc engineering|privacy engineering)\b",
+    re.I,
+)
+
+
+def _target_titles(settings):
     targets = settings.get("target_roles", settings.get("search_titles", []))
-    if isinstance(targets, str):
-        targets = [targets]
-    explicit = any(title == _normal_title(target) for target in targets if target)
+    return (targets,) if isinstance(targets, str) else (targets or ())
+
+
+def role_exclusion(job, settings):
+    """Return a reason when the occupation falls outside the selected job families."""
+    title = _normal_title(job.get("title"))
+    targets = tuple(_normal_title(target) for target in _target_titles(settings) if target)
+    if title and title in targets:
+        return ""
     commercial = re.search(
         r"\b(sales|presales|pre sales|channels?|account executive|account manager|business development|customer success|marketing)\b",
         title,
     )
-    if commercial and not explicit:
-        return (
-            "excluded",
-            "Commercial sales or channel role is outside the configured security career targets.",
-        )
+    if commercial:
+        return "Commercial sales or channel role is outside the configured security career targets."
+    lead_title = re.split(r"\s+[–—-]\s+|,\s+", str(job.get("title") or ""), maxsplit=1)[0]
+    if _NON_IT_PROFESSION.search(_normal_title(lead_title)):
+        return "This posting is for a physical engineering or security discipline outside your target roles."
     security = re.search(r"\b(security|cybersecurity|cyber|infosec|grc|compliance)\b", title)
     ordinary = security and re.search(
         r"\b(engineer|analyst|specialist|auditor|researcher|consultant|advisor)\b", title
@@ -187,7 +230,7 @@ def role_assessment(job, profile, settings):
     security_operations = re.search(r"\b(soc|incident response)\b", title) and re.search(
         r"\b(engineer|analyst|specialist)\b", title
     )
-    configured = " ".join(_normal_title(target) for target in targets)
+    configured = " ".join(targets)
     platform_role = (
         (
             re.search(r"\b(devops|devsecops)\b", title)
@@ -203,11 +246,34 @@ def role_assessment(job, profile, settings):
             and re.search(r"\b(forward deployed|fde)\b", configured)
         )
     )
-    if not ordinary and not security_operations and not platform_role and not explicit:
-        return (
-            "excluded",
-            "Role is outside the configured career targets.",
-        )
+    if not (ordinary or security_operations or platform_role):
+        return "Role is outside the configured career targets."
+    description = str(job.get("description") or "")
+    lines = posting_lines(description)
+    work = "\n".join(line for section, line in lines if section in {"duties", "required"})
+    if not work:
+        work = "\n".join(line for _, line in lines)
+    if (
+        platform_role
+        and not ordinary
+        and _PHYSICAL_WORK.search(work)
+        and not _COMPUTING_WORK.search(title + "\n" + work)
+    ):
+        return "The work is in physical infrastructure, outside your technology targets."
+    if "compliance" in title.split() and not _TECH_COMPLIANCE.search(title + "\n" + work):
+        if _FINANCIAL_COMPLIANCE.search(work):
+            return "The posting is for financial or securities compliance, outside your technology targets."
+        if _OTHER_REGULATORY_WORK.search(work):
+            return (
+                "The posting is for safety or industry regulation, outside your technology targets."
+            )
+    return ""
+
+
+def role_assessment(job, profile, settings):
+    """Gate role intent and explain experience gaps without blocking stretches."""
+    if reason := role_exclusion(job, settings):
+        return "excluded", reason
     required = _required_years(job.get("description", ""), profile)
     if required is not None:
         documented = _documented_years(profile)
@@ -225,13 +291,12 @@ def role_assessment(job, profile, settings):
 
 
 def qualification_assessment(job, profile, settings, *, now=None):
+    if reason := role_exclusion(job, settings):
+        return 0, {"limits": [reason]}
     title = _normal_title(job.get("title"))
-    roles = settings.get("target_roles", settings.get("search_titles", []))
-    if isinstance(roles, str):
-        roles = [roles]
     targeted = any(
         re.search(r"\b" + re.escape(normal) + r"\b", title)
-        for role in roles
+        for role in _target_titles(settings)
         if (normal := _normal_title(role))
     )
     related = re.search(
@@ -272,19 +337,25 @@ def fit_recency(job, now=None):
 
 
 def adjusted_fit(job, base, now=None):
+    now = now or datetime.now(timezone.utc)
     multiplier, basis = fit_recency(job, now)
     # Round half up so the displayed integer and automatic threshold agree.
     score = (base * multiplier + 50) // 100
+    date, _ = effective_posting_date(job, now)
+    specialty_gap = (job.get("fit_details") or {}).get("missing_primary_specialties")
+    age_cap = 59 if specialty_gap and (date is None or now - date > timedelta(hours=24)) else None
     return {
-        "fit": score,
+        "fit": min(score, age_cap) if age_cap is not None else score,
         "qualification_fit": base,
         "fit_recency_multiplier": multiplier,
         "fit_recency_basis": basis,
+        "fit_recency_cap": age_cap,
     }
 
 
 def score_job(job, profile, settings, *, now=None):
-    return adjusted_fit(job, qualification_score(job, profile, settings, now=now), now)["fit"]
+    base, details = qualification_assessment(job, profile, settings, now=now)
+    return adjusted_fit({**job, "fit_details": details}, base, now)["fit"]
 
 
 _US_STATES = dict(
@@ -308,13 +379,137 @@ def _states_in_location(value):
     }
 
 
+_US_HIRING = re.compile(
+    r"\b(?:usa?|united states(?: of america)?|north america|worldwide|globally|anywhere in the world)\b",
+    re.I,
+)
+_REMOTE_LABEL = re.compile(
+    r"^\s*[\[(]?\s*(?:100\s*%\s*|fully\s+|work from home\s*[,(/-]?\s*)?"
+    r"remote(?:\s*(?:work|role|position|job|only))?\s*[\])]?\s*$",
+    re.I,
+)
+_PLACE_HEADING = re.compile(
+    r"^[ \t]*(?:(?:work|job|position|hiring)\s+)?location(?:\s*\([^)]+\))?"
+    r"(?:[ \t]*[:–—-][ \t]*|[ \t]*\n[ \t]*)([^\n]+)",
+    re.I | re.M,
+)
+_RESIDENCE_SCOPE = re.compile(
+    r"\b(?:(?:candidates?|applicants?|you) (?:must (?:currently )?|should |need to )?"
+    r"(?:be )?(?:based|located|reside|live)|"
+    r"(?:open|limited|restricted|available) to (?:candidates?|applicants?) (?:based|located|residing|living)|"
+    r"(?:this|the) (?:role|position|job) [^.!?\n]{0,35}?\bremote(?: work)?|"
+    r"remote (?:role|position|job) (?:based|located))"
+    r"\s+(?:in|within|from|across)\s+([^\n.!?]+)",
+    re.I,
+)
+_NOT_AVAILABLE = r"\b(?:except|excluding|not available in|not eligible in)\s+"
+CITY_OR_REMOTE_MISMATCH = "Location does not match the configured city or remote USA preference."
+
+
+def _region_text(value):
+    return re.sub(
+        r"\bu\.(s\.(?:a\.)?|k\.)(?!\w)", lambda m: m[0].replace(".", ""), value, flags=re.I
+    )
+
+
+@lru_cache(maxsize=1)
+def _foreign_region_pattern():
+    names = {
+        "United Kingdom",
+        "Great Britain",
+        "Britain",
+        "UK",
+        "England",
+        "Scotland",
+        "Wales",
+        "Northern Ireland",
+        "Canada",
+        "Mexico",
+        "Europe",
+        "European Union",
+        "EMEA",
+        "EU",
+        "Asia Pacific",
+        "Asia",
+        "South Asia",
+        "Southeast Asia",
+        "APAC",
+        "ANZ",
+        "UKI",
+        "Middle East",
+        "MENA",
+        "UAE",
+        "LATAM",
+        "Latin America",
+        "South America",
+        "Africa",
+        "Australia",
+        "India",
+        "Germany",
+        "France",
+        "Poland",
+        "Ireland",
+        "Ukraine",
+        "Japan",
+    }
+    # The local time-zone package already ships ISO country names.
+    try:
+        table = files("tzdata").joinpath("zoneinfo", "iso3166.tab").read_text(encoding="utf-8")
+    except (ImportError, OSError):
+        table = ""
+    for line in table.splitlines():
+        if not line.startswith("#") and "\t" in line:
+            code, name = line.split("\t", 1)
+            if code not in {"US", "GE", "AS", "VI", "UM", "PR", "GU", "MP"}:
+                names.add(name.strip())
+    return re.compile(
+        r"\b(?:" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")\b", re.I
+    )
+
+
+def _foreign_only(region):
+    if not region or _US_HIRING.search(region):
+        return False
+    return bool(_foreign_region_pattern().search(re.sub(r"\bNew Mexico\b", "", region, flags=re.I)))
+
+
+def _location_scopes(description):
+    content = _region_text(description.replace("**", "").replace("\r", ""))
+    return [
+        scope.strip().rstrip(".")
+        for scope in [*_PLACE_HEADING.findall(content), *_RESIDENCE_SCOPE.findall(content)]
+        if scope.strip()
+    ]
+
+
+def _title_remote_scope(title):
+    qualifiers = re.findall(r"[\[(]([^)\]]+)[)\]]", title)
+    parts = re.split(r"\s+[–—-]\s+", title)
+    if len(parts) > 1:
+        qualifiers.append(parts[-1])
+    elif "," in title:
+        qualifiers.append(title.rsplit(",", 1)[1])
+    for part in qualifiers:
+        region = _region_text(part)
+        if re.search(r"\bremote\b", region, re.I) and (
+            _foreign_only(region) or _US_HIRING.search(region) or _REMOTE_LABEL.fullmatch(region)
+        ):
+            return region
+    return ""
+
+
+def shares_search_state(job, settings):
+    return bool(
+        _states_in_location(str(job.get("location") or ""))
+        & _states_in_location(str(settings.get("location") or ""))
+    )
+
+
 def eligibility(job, settings):
-    """Apply known geographic preferences without guessing remote eligibility."""
-    location = str(job.get("location", "")).lower()
-    description = str(job.get("description", ""))
+    """Apply local or U.S. remote preferences using explicit workplace language."""
+    location = _region_text(str(job.get("location") or "")).lower()
+    description = str(job.get("description") or "")
     city = str(settings.get("location", "Cincinnati, OH")).split(",")[0].strip().lower()
-    if city and city in location:
-        return "eligible", ""
     # These statements describe this job's workplace, unlike remote-team,
     # remote-access or company-benefit references elsewhere in a posting.
     office_required = re.search(r"\b(?:on[- ]?site|hybrid)\b", location) or re.search(
@@ -325,7 +520,7 @@ def eligibility(job, settings):
         re.I,
     )
     role_remote = re.search(
-        r"\b(?:this|the)\s+(?:role|position|job)\s+is\s+(?:a\s+)?"
+        r"\b(?:this|the)\s+(?:role|position|job)\s+(?:is|will be)\s+(?:a\s+)?"
         r"(?:(?:fully|100%)\s+)?remote\b"
         r"(?!\s+(?:access|desktop|sensing|support|monitoring|control)\b)"
         r"|\bthis\s+is\s+(?:a\s+)?(?:(?:fully|100%)\s+)?remote\s+(?:role|position|job)\b"
@@ -338,34 +533,52 @@ def eligibility(job, settings):
         str(job.get("title", "")),
         re.I,
     )
+    scopes = _location_scopes(description)
+    if title_scope := _title_remote_scope(str(job.get("title") or "")):
+        scopes.append(title_scope)
+    # Corporate office locations and international teams do not establish
+    # where the person taking the job must live.
+    workplace = [
+        part.strip()
+        for part in re.split(r"[;|]", location)
+        if not re.match(r"\s*(?:headquarters|head office|hq|company location)\b", part)
+    ]
     remote = not office_required and (
-        bool(job.get("is_remote")) or "remote" in location or role_remote
+        bool(job.get("is_remote"))
+        or any(re.search(r"\bremote\b", part) for part in workplace)
+        or role_remote
+        or any(re.search(r"\bremote\b", scope, re.I) for scope in scopes)
     )
     if remote and settings.get("remote"):
         configured_states = _states_in_location(str(settings.get("location", "Cincinnati, OH")))
-        # Explicit candidate residence requirements override a posting's city
-        # label. A city on an otherwise nationwide remote job is not a state list.
-        scopes = re.findall(
-            r"\b(?:candidates?\s+(?:must\s+)?(?:be\s+)?(?:based|located|reside|live)"
-            r"|(?:open|limited|restricted|available)\s+(?:only\s+)?to\s+"
-            r"(?:candidates?\s+)?(?:based|located|residing|living)"
-            r"|remote(?:\s+(?:role|position|job))?\s+(?:based|located))\s+in\s+([^\n.!?]+)",
-            description,
-            re.I,
-        )
         for scope in scopes:
-            allowed_text = re.split(r"\b(?:except|excluding)\b", scope, flags=re.I)[0]
-            allowed = _states_in_location(allowed_text)
-            if allowed and not configured_states.intersection(allowed):
-                return "excluded", "The remote hiring states do not include your configured state."
-            if not allowed and not re.search(
-                r"\b(?:us|usa|united states|u\.?s\.?a?\.?|north america)\b", scope, re.I
+            if _foreign_only(re.split(_NOT_AVAILABLE, scope, maxsplit=1, flags=re.I)[0]):
+                return (
+                    "excluded",
+                    "The employer restricts remote work to locations outside the United States.",
+                )
+        if any(_foreign_only(part) for part in workplace) and not (
+            any(_US_HIRING.search(place) for place in [*workplace, *scopes])
+            or shares_search_state(job, settings)
+        ):
+            return (
+                "excluded",
+                "This remote posting is limited to locations outside the United States.",
+            )
+        for scope in scopes:
+            allowed_text = re.split(_NOT_AVAILABLE, scope, maxsplit=1, flags=re.I)[0]
+            allowed = _states_in_location(
+                re.sub(r"\s+(?:and|or)\s+|[&/]", ",", allowed_text, flags=re.I)
+            )
+            if (
+                allowed
+                and not _US_HIRING.search(allowed_text)
+                and not configured_states.intersection(allowed)
             ):
-                return "review", "The remote hiring region does not establish USA eligibility."
-        exclusions = r"\b(?:except|excluding|not available in|not eligible in)\s+"
+                return "excluded", "The remote hiring states do not include your configured state."
         state_term = r"(?:" + "|".join([*_US_STATES.values(), *_US_STATES]) + r")\b"
         excluded_lists = re.findall(
-            exclusions
+            _NOT_AVAILABLE
             + "("
             + state_term
             + r"(?:\s*(?:,\s*(?:and|or)?|and|or|&|/)\s*"
@@ -380,16 +593,22 @@ def eligibility(job, settings):
                 for states in excluded_lists
             )
         )
+        if re.search(
+            _NOT_AVAILABLE + r"(?:the\s+)?(?:united states|usa?)\b",
+            " ".join([*workplace, *scopes]),
+            re.I,
+        ):
+            return "excluded", "The employer excludes the United States from remote hiring."
+        remote_parts = [
+            re.split(_NOT_AVAILABLE, part, maxsplit=1, flags=re.I)[0].strip()
+            for part in workplace
+            if re.search(r"\bremote\b", part)
+        ]
+        state_sets = [_states_in_location(part) for part in remote_parts]
         for state in configured_states:
             name = _US_STATES[state]
             if state in excluded_states:
                 return "excluded", f"The listed remote location excludes {name}."
-            remote_parts = [
-                re.split(exclusions, part, maxsplit=1, flags=re.I)[0].strip()
-                for part in str(job.get("location", "")).split(";")
-                if "remote" in part.lower()
-            ]
-            state_sets = [_states_in_location(part) for part in remote_parts]
             # A generic "Remote - USA" entry keeps nationwide eligibility.
             # Only a list of named remote states establishes this restriction.
             if (
@@ -402,11 +621,19 @@ def eligibility(job, settings):
                 allowed = set().union(*state_sets)
                 if state not in allowed:
                     return "excluded", f"The listed remote hiring states do not include {name}."
-        if re.search(r"\b(us|usa|united states|u\.?s\.?a?\.?|north america)\b", location):
+        if any(_US_HIRING.search(place) for place in [*workplace, *scopes]):
+            return "eligible", ""
+        if any(_REMOTE_LABEL.fullmatch(place) for place in [*workplace, *scopes]) and not any(
+            _foreign_only(part) for part in workplace
+        ):
+            # Plain Remote is accepted. A named foreign option still needs a
+            # U.S. option to establish eligibility.
             return "eligible", ""
         city_state = re.search(r",\s*(" + "|".join(_US_STATES) + r")\b", location, re.I)
-        if scopes or (
-            (role_remote or job.get("is_remote"))
+        if (
+            any(configured_states & _states_in_location(scope) for scope in scopes)
+            or (city and re.search(r"\b" + re.escape(city) + r"\b", location))
+            or (role_remote or job.get("is_remote"))
             and len(_states_in_location(location)) == 1
             and city_state
             and city_state[1].upper() in _states_in_location(location)
@@ -416,6 +643,8 @@ def eligibility(job, settings):
             "review",
             "Remote location eligibility is not established for USA; verify the employer requirements.",
         )
+    if city and re.search(r"\b" + re.escape(city) + r"\b", location):
+        return "eligible", ""
     if not location:
         return "review", "Job location is unknown; verify eligibility before applying."
     if settings.get("remote") and re.fullmatch(
@@ -425,7 +654,7 @@ def eligibility(job, settings):
             "review",
             "The listing covers the United States but does not say whether remote work is allowed.",
         )
-    return "excluded", "Location does not match the configured city or remote USA preference."
+    return "excluded", CITY_OR_REMOTE_MISMATCH
 
 
 def facts_map(profile):

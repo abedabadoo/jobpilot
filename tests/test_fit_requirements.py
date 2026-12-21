@@ -1,6 +1,6 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from jobpilot.core import experience_priority, role_assessment, score_job
+from jobpilot.core import experience_priority, qualification_assessment, role_assessment, score_job
 
 NOW = datetime(2026, 12, 18, 17, tzinfo=timezone.utc)
 SETTINGS = {"target_roles": ["Platform Engineer", "Security Analyst", "Cloud Engineer"]}
@@ -95,8 +95,21 @@ def test_container_experience_does_not_satisfy_named_kubernetes_tenure():
         "3+ years in cloud operations, including 1+ years of Kubernetes in production.\n"
         "Experience with AWS, infrastructure as code, GitHub Actions, Python, and monitoring.",
     )
-    evidenced = {**PROFILE, "skills": [*PROFILE["skills"], "Kubernetes"]}
     assert score_job(role, PROFILE, SETTINGS, now=NOW) < 80
+    listed = {**PROFILE, "skills": [*PROFILE["skills"], "Kubernetes"]}
+    assert score_job(role, listed, SETTINGS, now=NOW) < 80
+    evidenced = {
+        **listed,
+        "experience": [
+            {
+                **PROFILE["experience"][0],
+                "facts": [
+                    *PROFILE["experience"][0]["facts"],
+                    {"text": "Operated Kubernetes in production for 2 years."},
+                ],
+            }
+        ],
+    }
     assert score_job(role, evidenced, SETTINGS, now=NOW) >= 80
 
 
@@ -111,3 +124,103 @@ def test_unlabelled_years_and_numbered_seniority_still_affect_fit():
     )
     assert experience_priority(senior, now=NOW) == 1
     assert experience_priority(midlevel, now=NOW) == 0
+
+
+def test_named_platform_tenure_limits_fit_and_softens_only_with_direct_evidence():
+    role = posting(
+        "Cloud Engineer (Nutanix NC2)",
+        "Responsibilities\nDeploy Cloud Clusters (NC2) on AWS or Microsoft Azure and document implementation.\n"
+        "Required Qualifications\nHands-on Nutanix deployment and infrastructure troubleshooting.\n"
+        "Preferred Qualifications\nCloud networking and vendor coordination.\n"
+        "Tools and Technologies\nNutanix Cloud Platform\nNutanix Acropolis Hypervisor (AHV)\n"
+        "Nutanix Prism\nExperience:\nNutanix Cloud Clusters (NC2): 2 years (Required)",
+    )
+    with_cloud = {
+        **PROFILE,
+        "skills": [*PROFILE["skills"], "Networking", "Technical documentation"],
+    }
+    fresh, details = qualification_assessment(role, with_cloud, SETTINGS, now=NOW)
+    assert 30 <= fresh <= 70
+    assert any("Nutanix" in x and "2 years" in x for x in details["limits"])
+    assert "Nutanix Cloud Clusters (NC2)" in details["unverified"]
+    assert "Nutanix Cloud Clusters (NC2)" not in details["supported"]
+    assert score_job(role, with_cloud, SETTINGS, now=NOW + timedelta(hours=24, minutes=1)) < 60
+    on_workspace = {
+        **with_cloud,
+        "skills": [*with_cloud["skills"], "Nutanix Prism", "Nutanix AHV"],
+        "experience": [
+            {
+                **with_cloud["experience"][0],
+                "facts": [
+                    *with_cloud["experience"][0]["facts"],
+                    {"text": "Deployed and operated Nutanix Cloud Clusters (NC2) on AWS."},
+                ],
+            },
+        ],
+    }
+    higher, details = qualification_assessment(role, on_workspace, SETTINGS, now=NOW)
+    assert higher > fresh
+    assert "Nutanix Cloud Clusters (NC2)" in details["supported"]
+
+
+def test_unlisted_product_is_detected_from_title_and_required_work():
+    role = posting(
+        "Cloud Engineer (ExampleGrid XDR)",
+        "Responsibilities\nDeploy ExampleGrid XDR agents and monitor event logs.\n"
+        "Required Qualifications\nHands-on administration of ExampleGrid XDR in production.\n"
+        "Experience with AWS, Python, monitoring, networking and technical documentation.",
+    )
+    fit, details = qualification_assessment(role, PROFILE, SETTINGS, now=NOW)
+    assert fit <= 70
+    assert "ExampleGrid XDR" in details["unverified"]
+
+
+def test_preferred_specialty_experience_is_not_a_mandatory_minimum():
+    role = posting(
+        "Security Analyst",
+        "Required Qualifications\nReview access requests and investigate incidents.\n"
+        "Five years of U.S. industry experience in cybersecurity is highly preferred.\n"
+        "Preferred Qualifications\nCisco administration: 10 years (Preferred).",
+    )
+    _, details = qualification_assessment(role, PROFILE, SETTINGS, now=NOW)
+    assert details["minimum_years"] is None
+    assert not details["limits"]
+
+
+def test_workflow_tool_alternatives_do_not_become_sole_required_specialties():
+    role = posting(
+        "Identity Security Analyst",
+        "Responsibilities\nTriage access requests in ServiceNow and document the results.\n"
+        "Author ServiceNow service tickets and review access controls.\n"
+        "Required Qualifications\nTwo years of information security experience.\n"
+        "Experience with ServiceNow or a comparable ITSM platform.\n"
+        "Tools: SailPoint, ServiceNow, Slack.\n"
+        "Preferred Qualifications\nExperience with SailPoint.",
+    )
+    _, details = qualification_assessment(role, PROFILE, SETTINGS, now=NOW)
+    assert not details["missing_primary_specialties"]
+    assert details["minimum_years"] == 2
+
+
+def test_production_software_requirement_is_separate_from_cloud_automation():
+    role = posting(
+        "Software Engineer, Cloud Infrastructure",
+        "You Have\nHands-on AWS, Python, CI/CD, Docker, and infrastructure as code.\n"
+        "Software engineering skills beyond infrastructure configuration.",
+    )
+    settings = {"target_roles": ["Cloud Infrastructure Engineer"]}
+    fit, detail = qualification_assessment(role, PROFILE, settings, now=NOW)
+    assert fit <= 78 and any("production software" in text for text in detail["limits"])
+    work = {
+        **PROFILE,
+        "experience": [
+            {
+                **PROFILE["experience"][0],
+                "facts": [
+                    *PROFILE["experience"][0]["facts"],
+                    {"text": "Built, deployed, and maintained production software services."},
+                ],
+            }
+        ],
+    }
+    assert score_job(role, work, settings, now=NOW) > fit

@@ -148,6 +148,44 @@ def test_existing_open_jobs_receive_revised_fit_scores(monitor_api, monkeypatch)
     assert service.store.get_job(junior["id"])["fit"] > service.store.get_job(senior["id"])["fit"]
 
 
+def test_saved_opportunity_reassessment_keeps_documents_and_applied_history(monitor_api):
+    service, client, _ = monitor_api
+    posted = service.store.now()
+    foreign = service.store.add_job(
+        posting(
+            "foreign",
+            title="Security Engineer",
+            posted_at=posted,
+            location="Remote - United Kingdom",
+            status="prepared",
+            fit=95,
+            documents={"resumeforge_pdf": "existing-proof.pdf"},
+        )
+    )
+    applied = service.store.add_job(
+        posting(
+            "applied",
+            title="Cloud Engineer (Nutanix NC2)",
+            posted_at=posted,
+            location="Remote, USA",
+            status="applied",
+            applied=True,
+            applied_at=posted,
+            fit=98,
+            description="Required Qualifications\nHands-on configuration and deployment of Nutanix Cloud Clusters (NC2): 2 years (Required).",
+            documents={"resumeforge_pdf": "checked.pdf"},
+        )
+    )
+    assert service.refresh_qualification_scores(service.store.get("profile"), service.settings())
+    jobs = {j["id"]: j for j in client.get("/api/state?include_keywords=false").json()["jobs"]}
+    assert jobs[foreign["id"]]["hidden_opportunity"]
+    assert jobs[foreign["id"]]["fit"] == 0
+    assert jobs[foreign["id"]]["documents"] == foreign["documents"]
+    saved = jobs[applied["id"]]
+    assert saved["applied"] and saved["applied_at"] == applied["applied_at"]
+    assert saved["documents"] == applied["documents"] and saved["fit"] <= 70
+
+
 def test_search_summary_explains_new_existing_filtered_and_removed_records(
     monitor_api, monkeypatch
 ):
