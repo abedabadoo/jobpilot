@@ -142,6 +142,15 @@ def dashboard():
                             "search_interval_minutes", 30
                         )
                 result = {"ok": True} if status == 200 else {"detail": "Please try again."}
+            elif path == "/api/application-sync":
+                folder = route.request.post_data_json["folder"]
+                state["application_sync"] = {
+                    "folder": folder,
+                    "state": "ready" if folder else "off",
+                    "peers": int(bool(folder)),
+                    "synced_at": now,
+                }
+                result = {"ok": True, "application_sync": state["application_sync"]}
             elif path == "/api/problems/10/resolve":
                 status = control["resolve_status"]
                 result = {"ok": True} if status == 200 else {"detail": "Please try again."}
@@ -584,3 +593,17 @@ def test_grouped_opening_can_be_found_by_either_source_and_review_its_other_post
     page.get_by_role("button", name="Remote, USA · Indeed", exact=False).click()
     expect(page.locator("#modalContent")).to_have_attribute("data-job-id", "2")
     expect(page.get_by_role("button", name="Open Resume PDF")).to_be_visible()
+
+
+def test_preferences_connects_and_disconnects_application_history(dashboard):
+    page = dashboard["page"]
+    page.locator('#navigation [data-view="settings"]').click()
+    folder = page.get_by_label("Shared folder")
+    folder.fill("/Users/jobpilot/OneDrive/JobPilot Sync")
+    page.get_by_role("button", name="Connect folder").click()
+    status = page.locator("#applicationSyncStatus")
+    expect(status).to_contain_text("Connected to 1 other device")
+    expect(folder).to_have_value("/Users/jobpilot/OneDrive/JobPilot Sync")
+    page.get_by_role("button", name="Disconnect", exact=True).click()
+    expect(status).to_contain_text("Connect to share Applied marks")
+    expect(folder).to_have_value("")

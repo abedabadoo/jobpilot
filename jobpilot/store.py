@@ -1,11 +1,15 @@
 import json
+import re
 import sqlite3
+import sys
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from uuid import uuid4
 
+from .application_sync import ApplicationHistory, application_event, is_applied
 from .core import (
     BUCKET_LABELS,
     TZ,
@@ -31,6 +35,9 @@ class Store:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self._history_cache = None
+        self._history_reconciled = None
+        self._history_pending = False
         with self.connect() as c:
             c.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -43,6 +50,12 @@ class Store:
                 CREATE TABLE IF NOT EXISTS job_id_sequence (
                     id INTEGER PRIMARY KEY CHECK(id=1), highwater INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS problems (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS application_history (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    origin TEXT NOT NULL,
+                    job_id INTEGER,
+                    payload TEXT NOT NULL
+                );
             """)
             c.execute("INSERT OR IGNORE INTO job_id_sequence(id,highwater) VALUES(1,0)")
             self._preserve_job_ids(c)
@@ -139,6 +152,123 @@ class Store:
             [(kind, identity, job_id) for kind, identity in identities],
         )
 
+    def application_sync_device(self):
+        key = f"application_sync_device_{sys.platform}"
+        with self.lock, self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            if row:
+                return json.loads(row[0])
+            device = uuid4().hex
+            c.execute("INSERT INTO settings VALUES(?,?)", (key, json.dumps(device)))
+            return device
+
+    @classmethod
+    def _tracking_keys(cls, job):
+        urls = cls._known_urls(job)
+        primary = canonical_url(job.get("url") or "")
+        keys = {
+            (kind, value)
+            for kind, value in cls._identity_keys(job)
+            if kind != "url" or value == primary
+        }
+        for url in urls - {primary}:
+            parts = urlsplit(url)
+            if re.search(
+                r"/(?:job|jobs|opportunity|opportunities|posting)[/-]", parts.path, re.I
+            ) or any(
+                key.casefold() in {"jk", "gh_jid", "jobid", "job_id", "reqid", "opportunityid"}
+                for key, _ in parse_qsl(parts.query)
+            ):
+                keys.add(("url", url))
+        if opening := job.get("greenhouse_opening"):
+            keys.add(("opening", opening))
+        return keys
+
+    def seed_application_history(self):
+        with self.lock, self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if c.execute("SELECT 1 FROM settings WHERE key='application_sync_seeded'").fetchone():
+                return
+            local = {
+                row[0]
+                for row in c.execute("SELECT job_id FROM application_history WHERE origin=''")
+            }
+            for job_id, raw in c.execute("SELECT id,payload FROM jobs"):
+                job = json.loads(raw)
+                if job_id not in local and is_applied(job):
+                    dates = ("applied_at", "confirmed_at", "submitted_at", "created_at")
+                    when = next((job[key] for key in dates if parse_date(job.get(key))), self.now())
+                    event = application_event(job, self._tracking_keys(job), True, when)
+                    c.execute(
+                        "INSERT INTO application_history VALUES(?,'',?,?)",
+                        (event["id"], job_id, json.dumps(event)),
+                    )
+            c.execute("INSERT INTO settings VALUES('application_sync_seeded','true')")
+
+    def local_application_history(self):
+        with self.lock, self.connect() as c:
+            return [
+                json.loads(raw)
+                for (raw,) in c.execute(
+                    "SELECT payload FROM application_history WHERE origin='' ORDER BY rowid"
+                )
+            ]
+
+    def _application_history(self, connection):
+        revision = connection.execute(
+            "SELECT COALESCE(MAX(rowid),0) FROM application_history"
+        ).fetchone()[0]
+        if self._history_cache is None or self._history_cache[0] != revision:
+            events = (
+                json.loads(raw)
+                for (raw,) in connection.execute("SELECT payload FROM application_history")
+            )
+            self._history_cache = revision, ApplicationHistory(events)
+        return self._history_cache
+
+    def _apply_application_history(self, payload, index):
+        if not index.by_key and not index.by_scope:
+            return False, False
+        event = index.latest(payload, self._tracking_keys(payload))
+        if not event or (
+            payload.get("application_history_event") == event["id"]
+            and is_applied(payload) == event["applied"]
+        ):
+            return False, False
+        if self._cleanup_protected(payload):
+            return False, True
+        changes_status = is_applied(payload) != event["applied"]
+        if changes_status:
+            self._set_applied_tracking(payload, event["applied"], event["at"])
+        payload["application_history_event"] = event["id"]
+        return True, False
+
+    def merge_application_history(self, incoming):
+        with self.lock, self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            c.executemany(
+                "INSERT OR IGNORE INTO application_history VALUES(?,?,NULL,?)",
+                ((event["id"], peer, json.dumps(event)) for peer, event in incoming),
+            )
+            revision, index = self._application_history(c)
+            if revision == self._history_reconciled and not self._history_pending:
+                return 0
+            changed = 0
+            pending = False
+            if index.by_key or index.by_scope:
+                for job_id, raw in c.execute("SELECT id,payload FROM jobs"):
+                    job = json.loads(raw)
+                    applied_before = is_applied(job)
+                    updated, deferred = self._apply_application_history(job, index)
+                    pending |= deferred
+                    if updated:
+                        changed += applied_before != is_applied(job)
+                        c.execute("UPDATE jobs SET payload=? WHERE id=?", (json.dumps(job), job_id))
+            self._history_pending = pending
+            self._history_reconciled = revision
+            return changed
+
     def add_job(self, job):
         payload = self._normalize_identity(dict(job))
         url = canonical_url(payload.get("url", ""))
@@ -215,6 +345,7 @@ class Store:
                     if employer_route(existing.get(key)) and not employer_route(payload.get(key)):
                         payload[key] = existing[key]
                 return self._refresh(c, existing_id, existing, payload)
+            self._apply_application_history(payload, self._application_history(c)[1])
             self._preserve_job_ids(c)
             next_id = c.execute("SELECT highwater+1 FROM job_id_sequence WHERE id=1").fetchone()[0]
             inserted = c.execute(
@@ -236,6 +367,7 @@ class Store:
             if not existing.get(key) and incoming.get(key):
                 existing[key] = incoming[key]
         self._normalize_identity(existing)
+        self._apply_application_history(existing, self._application_history(connection)[1])
         if incoming.get("source") == "email" and incoming.get("description_missing"):
             # A later digest must not downgrade verified text or reopen a
             # posting whose public source has confirmed it is closed.
@@ -467,6 +599,7 @@ class Store:
                 survivor["identity_merge_history"] = history
             survivor["updated_at"] = self.now()
             self._normalize_identity(survivor)
+            self._apply_application_history(survivor, self._application_history(c)[1])
             # Serialize before writes; SQLite rollback also protects any future
             # writes added to this transaction.
             serialized = json.dumps(survivor)
@@ -535,12 +668,10 @@ class Store:
                 job["hidden_opportunity"] = True
         for opening, by_id in groups.items():
             group = list(by_id.values())
-            applied = any(
-                job.get("applied")
-                or job.get("manual_applied")
-                or job.get("status")
-                in {"confirmed", "manually_verified", "applied", "manual_applied", "completed"}
-                for job in group
+            applied = max(
+                (job for job in group if is_applied(job)),
+                key=lambda job: (bool(job.get("documents")), job["fit"], -job["id"]),
+                default=None,
             )
             visible = (
                 None
@@ -561,6 +692,8 @@ class Store:
             )
             for job in group:
                 job["hidden_opportunity"] = job is not visible
+                if applied and is_applied(job):
+                    job["hidden_applied"] = job is not applied
                 if len(group) > 1:
                     job["alternate_posting_ids"] = [
                         other["id"] for other in group if other is not job
@@ -580,8 +713,39 @@ class Store:
             payload = json.loads(row[0])
             payload.update(changes)
             payload["updated_at"] = self.now()
+            self._apply_application_history(payload, self._application_history(c)[1])
             c.execute("UPDATE jobs SET payload=? WHERE id=?", (json.dumps(payload), job_id))
             return self.decorate(job_id, payload)
+
+    @staticmethod
+    def _set_applied_tracking(payload, applied, when):
+        if applied:
+            if payload.get("status") != "applied":
+                payload["applied_prior_status"] = payload.get("status", "queued")
+                payload["applied_prior_uncertain"] = payload.get("uncertain", False)
+            payload.update(
+                applied=True,
+                status="applied",
+                uncertain=False,
+                applied_at=payload.get("applied_at") or when,
+            )
+            handoff = payload.get("browser_handoff") or {}
+            if handoff.get("mode") == "default_browser":
+                payload["browser_handoff"] = {**handoff, "state": "closed", "outcome": "applied"}
+        else:
+            previous = payload.pop("applied_prior_status", payload.get("status"))
+            if previous not in ["queued", "prepared", "needs_review", "error", "skipped"]:
+                previous = "prepared" if payload.get("documents") else "queued"
+            payload.update(
+                applied=False,
+                applied_at=None,
+                status=previous,
+                uncertain=payload.pop("applied_prior_uncertain", payload.get("uncertain", False)),
+            )
+            if "manual_applied" in payload:
+                payload["manual_applied"] = False
+            if payload.get("preparation_prior_status") == "applied":
+                payload["preparation_prior_status"] = previous
 
     def mark_applied(self, job_id, applied):
         with self.lock, self.connect() as c:
@@ -594,38 +758,19 @@ class Store:
                 payload.get("review_session") or {}
             ).get("state") in ["opening", "opened"]:
                 raise ValueError("Wait for this job's active work to finish.")
-            if applied:
-                if payload.get("status") != "applied":
-                    payload["applied_prior_status"] = payload.get("status", "queued")
-                    payload["applied_prior_uncertain"] = payload.get("uncertain", False)
-                payload.update(
-                    applied=True,
-                    status="applied",
-                    uncertain=False,
-                    applied_at=payload.get("applied_at") or self.now(),
-                )
-                handoff = payload.get("browser_handoff") or {}
-                if handoff.get("mode") == "default_browser":
-                    payload["browser_handoff"] = {
-                        **handoff,
-                        "state": "closed",
-                        "outcome": "applied",
-                    }
-            else:
-                previous = payload.pop("applied_prior_status", payload.get("status"))
-                if previous not in ["queued", "prepared", "needs_review", "error", "skipped"]:
-                    previous = "prepared" if payload.get("documents") else "queued"
-                payload.update(
-                    applied=False,
-                    applied_at=None,
-                    status=previous,
-                    uncertain=payload.pop(
-                        "applied_prior_uncertain", payload.get("uncertain", False)
-                    ),
-                )
-                if payload.get("preparation_prior_status") == "applied":
-                    payload["preparation_prior_status"] = previous
-            payload["updated_at"] = self.now()
+            when = parse_date(self.now())
+            keys = self._tracking_keys(payload)
+            previous = self._application_history(c)[1].latest(payload, keys)
+            if previous:
+                when = max(when, parse_date(previous["at"]) + timedelta(microseconds=1))
+            timestamp = when.isoformat()
+            event = application_event(payload, keys, applied, timestamp)
+            self._set_applied_tracking(payload, applied, timestamp)
+            payload.update(updated_at=timestamp, application_history_event=event["id"])
+            c.execute(
+                "INSERT INTO application_history VALUES(?,'',?,?)",
+                (event["id"], job_id, json.dumps(event)),
+            )
             c.execute("UPDATE jobs SET payload=? WHERE id=?", (json.dumps(payload), job_id))
             return self.decorate(job_id, payload)
 

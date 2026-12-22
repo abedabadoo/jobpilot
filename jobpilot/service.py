@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import resumeforge_bridge, service_identity, updates
+from .application_sync import synchronize as synchronize_applications
 from .assets import asset_directory
 from .autofill import ExtensionAPI
 from .core import (
@@ -171,6 +172,9 @@ cleanup_preview_lock = threading.RLock()
 email_sync_lock = threading.RLock()
 email_task_running = threading.Event()
 pending_preparations = {}
+application_sync_lock = threading.Lock()
+application_sync_wake = threading.Event()
+application_sync_rescan = threading.Event()
 server_instance = None
 worker = {
     "searching": False,
@@ -191,6 +195,7 @@ def run_background(name, target):
         "applications": "Resume preparation",
         "health": "Worker monitoring",
         "email": "Email monitoring",
+        "application-history": "Application history sync",
     }
     while not stop_event.is_set():
         worker["background_errors"].pop(name, None)
@@ -1333,6 +1338,50 @@ def health_loop():
     sleep_inhibitor.close()
 
 
+def application_sync_status():
+    folder = store.get("application_sync_folder", "")
+    detail = store.get("application_sync_status", {})
+    if not folder:
+        return {"folder": "", "state": "off"}
+    if detail.get("folder") != folder:
+        return {"folder": folder, "state": "waiting"}
+    return detail
+
+
+def sync_application_history_once(seen=None):
+    with application_sync_lock:
+        folder = store.get("application_sync_folder", "")
+        if not folder:
+            return
+        previous = application_sync_status()
+        try:
+            result = synchronize_applications(store, folder, seen)
+            detail = {
+                **result,
+                "state": "ready" if result["peers"] else "waiting",
+                "synced_at": store.now(),
+            }
+        except (OSError, ValueError):
+            detail = {
+                "state": "offline",
+                "synced_at": previous.get("synced_at"),
+                "peers": previous.get("peers", 0),
+            }
+        store.set("application_sync_status", {"folder": folder, **detail})
+
+
+def application_sync_loop():
+    seen = set()
+    while not stop_event.is_set():
+        if not maintenance_requested.is_set():
+            if application_sync_rescan.is_set():
+                application_sync_rescan.clear()
+                seen.clear()
+            sync_application_history_once(seen)
+        application_sync_wake.wait(15)
+        application_sync_wake.clear()
+
+
 @asynccontextmanager
 async def lifespan(app):
     store.recover()
@@ -1373,6 +1422,7 @@ async def lifespan(app):
             ("applications", application_loop),
             ("health", health_loop),
             ("email", email_monitor_loop),
+            ("application-history", application_sync_loop),
         ]:
             threading.Thread(
                 target=run_background, args=(name, target), name=name, daemon=True
@@ -1381,6 +1431,7 @@ async def lifespan(app):
             remote_runtime.start_async()
     yield
     stop_event.set()
+    application_sync_wake.set()
     sleep_inhibitor.close()
     remote_runtime.stop()
 
@@ -1499,6 +1550,7 @@ def state(include_keywords: bool = True):
         "settings": {k: v for k, v in settings().items() if k != "data_dir"},
         "profile": profile,
         "profile_sync": sync_status(store),
+        "application_sync": application_sync_status(),
         "answers": store.get("answers", {}),
         "remote_access": remote_runtime.status(),
         "problems": store.problems(),
@@ -1978,11 +2030,47 @@ def applied_action(job_id: int, body: dict):
         raise HTTPException(400, "Choose applied true or false.")
     try:
         job = store.mark_applied(job_id, body["applied"])
+        application_sync_wake.set()
     except KeyError:
         raise HTTPException(404, "Job not found.")
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     return {"ok": True, "job": job}
+
+
+@app.post("/api/application-sync")
+def configure_application_sync(body: dict):
+    value = body.get("folder")
+    if not isinstance(value, str):
+        raise HTTPException(400, "Choose an existing folder shared by both computers.")
+    folder = value.strip()
+    if folder:
+        try:
+            path = Path(folder).expanduser()
+            if not path.is_absolute() or not path.is_dir():
+                raise ValueError
+            folder = str(path.resolve(strict=True))
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(400, "Choose an existing folder shared by both computers.") from exc
+    if not application_sync_lock.acquire(blocking=False):
+        raise HTTPException(409, "Application history is syncing. Try again in a moment.")
+    try:
+        store.set("application_sync_folder", folder)
+        store.set("application_sync_status", {})
+    finally:
+        application_sync_lock.release()
+    application_sync_rescan.set()
+    application_sync_wake.set()
+    return {"ok": True, "application_sync": application_sync_status()}
+
+
+@app.post("/api/application-sync/now")
+def sync_application_history_now():
+    if not store.get("application_sync_folder"):
+        raise HTTPException(409, "Choose a shared folder first.")
+    application_sync_rescan.set()
+    application_sync_wake.set()
+    return {"ok": True}
 
 
 @app.post("/api/jobs/{job_id}/remove")

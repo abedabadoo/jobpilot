@@ -346,7 +346,14 @@ def test_mac_webview_runs_cocoa_on_calling_thread_without_pystray(tmp_path, monk
     monkeypatch.setattr(launcher, "configure_macos_reopen", lambda callback: None)
     monkeypatch.setitem(sys.modules, "pystray", None)
     captured = {}
-    window = SimpleNamespace(show=lambda: None, restore=lambda: None, destroy=lambda: None)
+    window = SimpleNamespace(
+        show=lambda: None,
+        restore=lambda: None,
+        destroy=lambda: None,
+        expose=lambda picker: captured.update(picker=picker),
+        get_current_url=lambda: launcher.SERVICE_URL,
+        create_file_dialog=lambda kind: captured.update(dialog=kind) or [str(tmp_path)],
+    )
     monkeypatch.setattr(webview, "create_window", lambda *a, **kw: window)
     monkeypatch.setattr(
         webview, "start", lambda **kw: captured.update(kw, thread=threading.current_thread())
@@ -356,6 +363,8 @@ def test_mac_webview_runs_cocoa_on_calling_thread_without_pystray(tmp_path, monk
     assert captured["gui"] == "cocoa"
     assert captured["thread"] is threading.current_thread()
     assert captured["menu"]
+    assert captured["picker"]() == str(tmp_path)
+    assert captured["dialog"] == webview.FileDialog.FOLDER
 
 
 def test_mac_dock_reopen_shows_existing_dashboard(monkeypatch):

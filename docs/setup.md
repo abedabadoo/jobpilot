@@ -78,6 +78,14 @@ JobPilot reads public posting details from employer pages and the Greenhouse and
 
 Saving an address alone does not authorize inbox access. JobPilot will report an unconnected account until the credential has been supplied and the connection verified. EML alert import is available without a persistent inbox connection.
 
+## Sync application history between computers
+
+Create a private folder such as `JobPilot Sync` inside OneDrive or another service that syncs folders to both computers. Open **Preferences → Application history sync** in JobPilot, choose that folder, and select **Connect folder**. Do this on both computers. The folder can have a different local path on Windows and macOS.
+
+JobPilot shares Applied and Move back marks, including existing applied history. Matching opportunities are marked Applied when they already exist on the second computer or when it finds them later. JobPilot also checks the folder automatically while it runs. The computers can be online at different times.
+
+The shared files contain tracking marks, dates, and posting fingerprints. Profiles, résumés, cover letters, email credentials, and job descriptions stay on each computer. Use a dedicated private folder and keep each computer's JobPilot data directory local.
+
 ## Updating and backup
 
 For a prebuilt Windows update, extract the Windows ZIP and double-click

@@ -490,9 +490,43 @@
           <div>
             <div class="eyebrow">SEARCH AND WORKER SETTINGS</div>
             <h1>Preferences</h1>
-            <p>Choose your target roles and search cadence.</p>
+            <p>Manage job searches and application tracking.</p>
           </div>
         </header>
+        <section class="panel update-panel" aria-labelledby="applicationSyncHeading">
+          <div class="panel-heading">
+            <div>
+              <h2 id="applicationSyncHeading">Application history sync</h2>
+              <p>Connect the same private OneDrive or other synced folder on both computers.</p>
+            </div>
+          </div>
+          <form class="form-grid" id="applicationSyncForm">
+            <label class="full">
+              Shared folder
+              <input id="applicationSyncFolder" name="folder" required autocomplete="off" />
+            </label>
+            <div class="update-actions full">
+              <button
+                class="button secondary"
+                id="chooseApplicationSyncFolder"
+                hidden
+                type="button"
+              >
+                Choose folder…
+              </button>
+              <button class="button primary" type="submit">Connect folder</button>
+              <button class="button secondary" id="syncApplicationsNow" hidden type="button">
+                Sync now
+              </button>
+              <button class="button quiet" id="disconnectApplicationSync" hidden type="button">
+                Disconnect
+              </button>
+            </div>
+            <p class="form-note full" role="status" id="applicationSyncStatus">
+              Connect to share Applied marks between computers.
+            </p>
+          </form>
+        </section>
         <form class="panel settings-panel" id="settingsForm">
           <div class="panel-heading">
             <div>
@@ -545,9 +579,7 @@ Cloud Security Engineer"
               ><input name="startup" type="checkbox" /><span>Start JobPilot at sign-in</span></label
             >
             <div class="form-footer full">
-              <p class="form-note">
-                Your profile, settings and history stay in the local workspace.
-              </p>
+              <p class="form-note">Your profile and search preferences stay on this computer.</p>
               <button class="button primary" type="submit">
                 <span data-icon="save"></span>Save preferences
               </button>

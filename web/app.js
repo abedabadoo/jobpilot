@@ -358,7 +358,9 @@
       : message;
   }
   function renderMetrics() {
-    $('appliedTotal').textContent = number(state.jobs.filter(isApplied).length);
+    $('appliedTotal').textContent = number(
+      state.jobs.filter((job) => isApplied(job) && !job.hidden_applied).length,
+    );
   }
   function updateOptions(select, values, label) {
     const current = select.value,
@@ -736,7 +738,9 @@
     const jobs = state.jobs
       .filter(
         (job) =>
-          isApplied(job) && `${job.title || ''} ${job.company || ''}`.toLowerCase().includes(query),
+          isApplied(job) &&
+          !job.hidden_applied &&
+          `${job.title || ''} ${job.company || ''}`.toLowerCase().includes(query),
       )
       .sort(
         (a, b) =>
@@ -1232,6 +1236,55 @@
     });
     if (force) settingsDirty = false;
   }
+  let applicationSyncDirty = false;
+  let applicationSyncSaving = false;
+  function renderApplicationSync() {
+    const sync = state?.application_sync || {};
+    const canChoose = Boolean(window.pywebview?.api?.choose_application_sync_folder);
+    if (!applicationSyncDirty) $('applicationSyncFolder').value = sync.folder || '';
+    $('chooseApplicationSyncFolder').hidden = !canChoose;
+    $('chooseApplicationSyncFolder').disabled = applicationSyncSaving;
+    $('applicationSyncForm').querySelector('[type=submit]').disabled =
+      !connected || applicationSyncSaving;
+    for (const id of ['syncApplicationsNow', 'disconnectApplicationSync']) {
+      $(id).hidden = !sync.folder;
+      $(id).disabled = !connected || applicationSyncSaving;
+    }
+    let message = 'Connect to share Applied marks between computers.';
+    if (sync.state === 'offline') {
+      message = 'The shared folder is unavailable. JobPilot will retry and keep your marks here.';
+    } else if (sync.unreadable) {
+      message =
+        'A device file is still unavailable. JobPilot will retry and keep your saved history.';
+    } else if (sync.state === 'ready') {
+      message =
+        `Connected to ${number(sync.peers)} other ${sync.peers === 1 ? 'device' : 'devices'}` +
+        ` · Checked ${relative(sync.synced_at)}`;
+    } else if (sync.folder) {
+      message = sync.synced_at
+        ? 'This computer is ready. Connect the same folder on your other computer.'
+        : 'Checking the shared folder…';
+    }
+    $('applicationSyncStatus').textContent = message;
+  }
+  async function changeApplicationSync(path, payload, success) {
+    applicationSyncSaving = true;
+    renderApplicationSync();
+    try {
+      const reply = await api(path, payload);
+      if (reply.application_sync) {
+        state.application_sync = reply.application_sync;
+        applicationSyncDirty = false;
+      }
+      toast(success);
+      await poll();
+    } catch (error) {
+      toast(friendlyMessage(error.message, 'Application history sync could not be updated.'), true);
+    } finally {
+      applicationSyncSaving = false;
+      renderApplicationSync();
+    }
+  }
   function renderConnections() {
     const email = state?.settings?.email || {},
       sync = state?.email_sync || {};
@@ -1338,6 +1391,7 @@
     renderProblems();
     if (activeView === 'profile') renderProfile();
     renderSettings();
+    renderApplicationSync();
     if (selectedJob !== null && $('modal').open && $('modalContent').dataset.jobId) {
       const job = state.jobs.find((item) => String(item.id) === String(selectedJob));
       if (job && JSON.stringify(job) !== detailSignature) showJob(job.id);
@@ -2342,6 +2396,37 @@
       renderSettings(true);
     }
   });
+  $('applicationSyncFolder').addEventListener('input', () => {
+    applicationSyncDirty = true;
+  });
+  window.addEventListener('pywebviewready', renderApplicationSync);
+  $('chooseApplicationSyncFolder').addEventListener('click', async () => {
+    try {
+      const folder = await window.pywebview.api.choose_application_sync_folder();
+      if (folder) {
+        applicationSyncDirty = true;
+        $('applicationSyncFolder').value = folder;
+      }
+    } catch {
+      toast('The folder picker could not open. Paste the shared folder path instead.', true);
+    }
+  });
+  $('applicationSyncForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const folder = $('applicationSyncFolder').value.trim();
+    if (folder)
+      changeApplicationSync('/api/application-sync', { folder }, 'Checking the shared folder.');
+  });
+  $('syncApplicationsNow').addEventListener('click', () =>
+    changeApplicationSync('/api/application-sync/now', {}, 'Application history check requested.'),
+  );
+  $('disconnectApplicationSync').addEventListener('click', () =>
+    changeApplicationSync(
+      '/api/application-sync',
+      { folder: '' },
+      'Application history sync disconnected.',
+    ),
+  );
   $('emailForm').addEventListener('input', () => {
     emailDirty = true;
   });

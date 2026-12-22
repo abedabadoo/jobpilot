@@ -366,6 +366,15 @@ def show_dashboard(background: bool, data: Path, instance: DesktopInstance) -> N
         text_select=True,
     )
 
+    def choose_application_sync_folder():
+        page = urlparse(window.get_current_url() or "")
+        if (page.scheme, page.netloc) != ("http", "127.0.0.1:8765"):
+            return None
+        selected = window.create_file_dialog(webview.FileDialog.FOLDER)
+        return selected[0] if selected else None
+
+    window.expose(choose_application_sync_folder)
+
     def open_window(*_):
         window.show()
         window.restore()
