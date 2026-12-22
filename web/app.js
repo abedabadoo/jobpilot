@@ -1770,6 +1770,7 @@
       }
       for (const [label, terms] of [
         ['Supported by your profile', fitExplanation.supported],
+        ['Preferred certifications you have', fitExplanation.preferred_certifications],
         ['Related experience', fitExplanation.transferable],
         ['Requirements to verify', fitExplanation.unverified],
       ]) {

@@ -17,7 +17,13 @@ from .core import (
     parse_date,
     rank_key,
 )
-from .posting_identity import provider_identity
+from .posting_identity import (
+    employer_route,
+    provider_identity,
+    same_syndicated_posting,
+    syndicated_groups,
+    syndication_scope,
+)
 
 
 class Store:
@@ -170,10 +176,45 @@ class Store:
                 ).fetchone()
             ):
                 return None
-            for existing_id, raw in c.execute("SELECT id,payload FROM jobs"):
+            scope = syndication_scope(payload)
+            copies = []
+            for existing_id, existing_url, raw in c.execute(
+                "SELECT id,canonical,payload FROM jobs"
+            ):
                 existing = json.loads(raw)
                 if identities & self._identity_keys(existing):
                     return self._refresh(c, existing_id, existing, payload)
+                if (
+                    scope
+                    and scope == syndication_scope(existing)
+                    and same_syndicated_posting(existing, payload)
+                ):
+                    copies.append((existing_id, existing_url, existing))
+            if len(copies) == 1:
+                existing_id, existing_url, existing = copies[0]
+                removed_copy = c.execute(
+                    "SELECT job_id FROM removed_job_identities WHERE kind='url' AND identity=?",
+                    (existing_url,),
+                ).fetchone()
+                if removed_copy:
+                    self._remember_removed(c, removed_copy[0], identities)
+                    return None
+                payload["known_urls"] = sorted(self._known_urls(payload))
+                if employer_route(payload["url"]) and not employer_route(payload.get("apply_url")):
+                    payload["apply_url"] = payload["url"]
+                has_employer_link = any(
+                    employer_route(route) for route in self._known_urls(existing)
+                )
+                if (
+                    not has_employer_link
+                    and any(employer_route(route) for route in payload["known_urls"])
+                    and freshness(payload.get("posted_at")) < 5
+                ):
+                    existing["posted_at"] = payload["posted_at"]
+                for key in ("apply_url", "source_url"):
+                    if employer_route(existing.get(key)) and not employer_route(payload.get(key)):
+                        payload[key] = existing[key]
+                return self._refresh(c, existing_id, existing, payload)
             self._preserve_job_ids(c)
             next_id = c.execute("SELECT highwater+1 FROM job_id_sequence WHERE id=1").fetchone()[0]
             inserted = c.execute(
@@ -470,22 +511,30 @@ class Store:
                     c.execute("UPDATE jobs SET payload=? WHERE id=?", (json.dumps(payload), job_id))
 
     def grouped_jobs(self):
-        """Show a single opportunity per verified opening and keep all its saved records."""
+        """Show one opportunity per opening and keep the saved records and files."""
         jobs = self.jobs()
         groups = {}
         for job in jobs:
             if opening := job.get("greenhouse_opening"):
-                groups.setdefault(opening, []).append(job)
-        if not groups:
-            return jobs
-        with self.lock, self.connect() as c:
-            removed = {
-                row[0]
-                for row in c.execute(
-                    "SELECT identity FROM removed_job_identities WHERE kind='opening'"
-                )
+                groups.setdefault(opening, {})[job["id"]] = job
+        for copies in syndicated_groups(jobs):
+            openings = {
+                job["greenhouse_opening"] for job in copies if job.get("greenhouse_opening")
             }
-        for opening, group in groups.items():
+            if len(openings) <= 1:
+                key = next(iter(openings), copies[0]["id"])
+                groups.setdefault(key, {}).update((job["id"], job) for job in copies)
+        with self.lock, self.connect() as c:
+            removed = set(
+                c.execute(
+                    "SELECT kind,identity FROM removed_job_identities WHERE kind IN ('opening','url')"
+                )
+            )
+        for job in jobs:
+            if ("url", canonical_url(job.get("url") or "")) in removed:
+                job["hidden_opportunity"] = True
+        for opening, by_id in groups.items():
+            group = list(by_id.values())
             applied = any(
                 job.get("applied")
                 or job.get("manual_applied")
@@ -495,15 +544,16 @@ class Store:
             )
             visible = (
                 None
-                if opening in removed or applied
+                if ("opening", opening) in removed or applied
                 else max(
-                    (job for job in group if not job.get("opportunity_exclusion")),
+                    (job for job in group if not job.get("hidden_opportunity")),
                     key=lambda job: (
                         job.get("status") != "skipped",
                         bool(job.get("preparation_requested") or job.get("status") == "preparing"),
                         job.get("is_remote") is True,
                         bool(job.get("documents")),
                         job["fit"],
+                        employer_route(job.get("apply_url") or job.get("url")),
                         -job["id"],
                     ),
                     default=None,
@@ -594,6 +644,19 @@ class Store:
             identities = self._identity_keys(payload, row[0])
             if opening := payload.get("greenhouse_opening"):
                 identities.add(("opening", opening))
+            if scope := syndication_scope(payload):
+                peers = []
+                canonicals = {}
+                for other_id, canonical, raw in c.execute("SELECT id,canonical,payload FROM jobs"):
+                    other = json.loads(raw)
+                    if syndication_scope(other) == scope:
+                        peers.append({**other, "id": other_id})
+                        canonicals[other_id] = canonical
+                for group in syndicated_groups(peers):
+                    if any(other["id"] == job_id for other in group):
+                        for other in group:
+                            identities.update(self._identity_keys(other, canonicals[other["id"]]))
+                        break
             self._remember_removed(c, job_id, identities)
             c.execute("DELETE FROM jobs WHERE id=?", (job_id,))
         return {"deleted_count": 1, "deleted_ids": [job_id], "skipped_count": 0}

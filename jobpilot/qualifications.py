@@ -11,11 +11,13 @@ _SECTIONS = {
     "preferred": (
         r"(?:preferred|desired|desirable|additional|nice to have|bonus(?: points for)?)"
         r"(?: (?:qualifications?|skills?(?: and experience)?|experience|requirements?|certifications?))?"
+        r"|it(?:'s| is) a plus if you have"
     ),
     "required": (
         r"requirements?|qualifications|what you(?:'ll need| bring)|you have|who you are|technical skills|"
         r"top skills(?: \(must have\))?|must[- ]haves?(?: qualifications?| skills?)?|"
-        r"job requirements|education and experience|experience|qualifications\s*&\s*skills|"
+        r"job requirements|education (?:and|&) (?:work )?experience|experience|"
+        r"knowledge,? skills,? (?:and|&) abilities|qualifications\s*&\s*skills|"
         r"required skills and qualifications|"
         r"(?:minimum|basic|required|essential) (?:qualifications|skills|education|experience)"
         r"(?:\s*(?:\+|&|and|/)\s*(?:experience|qualifications|skills))?"
@@ -23,7 +25,8 @@ _SECTIONS = {
     "stack": r"tools and technologies|technical stack|tech stack",
     "duties": (
         r"(?:key |job |primary |core |main |essential )?(?:responsibilities|duties)"
-        r"(?:/responsibilities/accountabilities)?|essential functions|"
+        r"(?:\s*(?:/|&| and )\s*(?:duties|responsibilities)(?:/accountabilities)?)?"
+        r"|essential functions|"
         r"roles and responsibilities|in addition|what you(?:'ll| will) do"
     ),
     "ignore": (
@@ -270,6 +273,8 @@ _ACTIVITIES = (
         "alerting",
         "observability",
         "security monitoring",
+        "monitor security systems",
+        "monitor security events",
         "security log analysis",
         "security logs",
         "audit logging",
@@ -285,8 +290,10 @@ _ACTIVITIES = (
         "Incident response",
         "incident-response",
         "incident investigation",
+        "incident investigations",
         "incident escalation",
         "security incidents",
+        "cybersecurity incidents",
         "resolve incidents",
         "on-call",
         "root cause analysis",
@@ -306,12 +313,19 @@ _ACTIVITIES = (
         "vendor support",
         "external vendors",
         "application owners",
-        "vendor risk",
-        "third-party risk",
-        "third party risk",
         "stakeholders",
         "coordinate cross-functionally",
         "cross-functionally",
+    ),
+    (
+        "Third-party risk",
+        "third party risk",
+        "third-party risk management",
+        "third-party risk assessments",
+        "vendor risk",
+        "vendor security risk",
+        "vendor security risks",
+        "vendor-related security risks",
     ),
     (
         "Change management",
@@ -373,9 +387,26 @@ _ACTIVITIES = (
     (
         "Security compliance",
         "security audit",
+        "security audits",
+        "compliance assessments",
         "audit readiness",
         "security compliance",
     ),
+    (
+        "Security hardening",
+        "infrastructure hardening",
+        "system hardening",
+        "hardening standards",
+        "hardening baselines",
+    ),
+    ("Vulnerability assessment", "vulnerability assessments", "vulnerability investigations"),
+    (
+        "Vulnerability remediation",
+        "remediate vulnerabilities",
+        "vulnerability remediation tracking",
+    ),
+    ("Endpoint security", "endpoint protection"),
+    ("Windows", "Microsoft Windows", "Windows environments", "Windows Security"),
 )
 _TERMS = {
     alias.casefold(): entry[0]
@@ -416,6 +447,7 @@ _RELATED = {
     "Containerization": {"Docker", "Kubernetes"},
     "Databricks administration": {"Databricks"},
     "Git": {"GitHub Actions", "GitLab", "GitLab CI"},
+    "Endpoint security": {"EDR", "Microsoft Defender", "CrowdStrike Falcon"},
     "Incident response": {"Monitoring and logging"},
     "Infrastructure as code": {"Terraform", "CloudFormation", "Ansible"},
     "Information security": {"Security compliance", "Incident response", "Access management"},
@@ -444,7 +476,22 @@ _RELATED = {
     "ServiceNow": {"Jira", "Change management"},
     "Single sign-on": {"Authentication", "Access management"},
     "Terraform": {"Infrastructure as code", "CloudFormation"},
+    "Vulnerability management": {"Vulnerability assessment", "Vulnerability remediation"},
+    "Windows": {"Windows Server"},
 }
+_CLOUD_CONTEXT = re.compile(
+    r"\b(?:aws|azure|gcp|google cloud|oci|ec2|cloud (?:infrastructure|environments?|workloads?))\b",
+    re.I,
+)
+_HARDENED_ASSET = re.compile(
+    r"\bharden(?:ed|ing|s)?\s+(?:(?:the|our|production|enterprise)\s+)*"
+    r"(?:aws|azure|gcp|google cloud|oci|ec2|cloud|windows|linux|servers?|hosts?|infrastructure)\b",
+    re.I,
+)
+_DETECTED_THREAT = re.compile(
+    r"\b(?:identif\w*|detect\w*|investigat\w*|analy[sz]\w*)\s+(?:potentially\s+)?malicious activity\b",
+    re.I,
+)
 _CREDENTIALS = re.compile(
     r"(?<!\w)(?:Security\+|Network\+|CySA\+|CCNA|SSCP|CISSP|CCSP|CISM|CISA|CRISC|"
     r"OSCP|CEH|GSEC|GCIA|GCIH|PMP|CKA|CKAD)(?!\w)",
@@ -506,9 +553,18 @@ def _specialty_phrase(name):
 @lru_cache(maxsize=12)
 def _experience_terms(skills, facts):
     individual = set().union(*map(_terms, skills))
-    performed = set().union(
-        *(_terms(fact) for fact in facts if not _NEGATIVE_EVIDENCE.search(fact))
-    )
+    performed = set()
+    for fact in facts:
+        if _NEGATIVE_EVIDENCE.search(fact):
+            continue
+        terms = _terms(fact)
+        if _HARDENED_ASSET.search(fact):
+            terms.add("Security hardening")
+        if "Security hardening" in terms and _CLOUD_CONTEXT.search(fact):
+            terms.add("Cloud security")
+        if _DETECTED_THREAT.search(fact):
+            terms.add("Threat detection")
+        performed.update(terms)
     return individual, performed
 
 
@@ -628,11 +684,16 @@ def _requirements(lines, title, tenures):
 
 def _credential_gaps(lines, profile_level, certifications):
     missing_certificates = []
+    preferred_certificates = {}
     missing_degree = 0
     recorded = {m[0].casefold() for m in _CREDENTIALS.finditer(" ".join(map(str, certifications)))}
     for section, raw in lines:
         text = _minimum_text(raw)
         if _is_preferred(section, text):
+            if _CERT_SIGNAL.search(raw):
+                for name in _CREDENTIALS.findall(raw):
+                    if name.casefold() in recorded:
+                        preferred_certificates.setdefault(name.casefold(), name)
             continue
         hard = section == "required" or re.search(r"\b(?:must|required|minimum)\b", text, re.I)
         if not hard:
@@ -649,7 +710,11 @@ def _credential_gaps(lines, profile_level, certifications):
         names = sorted({m[0] for m in _CREDENTIALS.finditer(text)}, key=str.casefold)
         if names and not ({name.casefold() for name in names} & recorded):
             missing_certificates.append(" or ".join(names))
-    return missing_degree, list(dict.fromkeys(missing_certificates))
+    return (
+        missing_degree,
+        list(dict.fromkeys(missing_certificates)),
+        sorted(preferred_certificates.values(), key=str.casefold),
+    )
 
 
 def _tenure_target(text, years):
@@ -733,11 +798,15 @@ def match_requirements(job, profile, *, title_points, senior, career_years):
     coverage = earned / sum(weights.values()) if weights else 0.0
     breadth = min(sum(strength(term) for term in matched) / 6, 1)
     preferred_bonus = min(3, sum(strength(term) >= 0.85 for term in preferred - matched.keys()))
+    degree, certificates, preferred_certificates = _credential_gaps(
+        lines, level, profile.get("certifications") or []
+    )
     fit = round(
         title_points
         + (9 if senior else 16)
         + 51 * (coverage * 0.78 + breadth * 0.22)
         + preferred_bonus
+        + bool(preferred_certificates)
     )
 
     limits = []
@@ -761,7 +830,6 @@ def match_requirements(job, profile, *, title_points, senior, career_years):
         limits.append(
             "The posting is for a senior role and does not give a minimum number of years."
         )
-    degree, certificates = _credential_gaps(lines, level, profile.get("certifications") or [])
     if degree:
         fit = min(fit, 72)
         label = ["", "associate", "bachelor's", "master's", "doctoral"][degree]
@@ -820,11 +888,20 @@ def match_requirements(job, profile, *, title_points, senior, career_years):
             "The saved posting does not contain enough detail to verify the requirements."
         )
 
-    order = sorted(matched, key=lambda term: (-matched[term], -strength(term), term.casefold()))
+    order = sorted(
+        matched,
+        key=lambda term: (
+            term in _SUPPORTING or term == "Information security",
+            -matched[term],
+            -strength(term),
+            term.casefold(),
+        ),
+    )
     return max(0, min(100, fit)), {
         "minimum_years": years,
         "documented_years": round(career_years, 1) if career_years is not None else None,
-        "supported": [term for term in order if strength(term) >= 0.85][:6],
+        "supported": [term for term in order if strength(term) >= 0.85][:8],
+        "preferred_certifications": preferred_certificates,
         "transferable": [term for term in order if 0 < strength(term) < 0.85][:5],
         "unverified": list(
             dict.fromkeys(

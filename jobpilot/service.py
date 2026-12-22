@@ -461,7 +461,7 @@ def refresh_qualification_scores(profile, conf):
     signature = sha256(
         json.dumps(
             {
-                "version": 6,
+                "version": 7,
                 "career_month": _search_clock().strftime("%Y-%m"),
                 "roles": conf["target_roles"],
                 "location": conf.get("location"),

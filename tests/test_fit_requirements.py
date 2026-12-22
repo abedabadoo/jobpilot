@@ -224,3 +224,111 @@ def test_production_software_requirement_is_separate_from_cloud_automation():
         ],
     }
     assert score_job(role, work, settings, now=NOW) > fit
+
+
+def test_security_duties_and_preferred_certification_count_with_a_qualifications_section():
+    posting = {
+        "title": "Information Security Analyst",
+        "posted_at": (NOW - timedelta(days=5)).isoformat(),
+        "description": """Position Summary
+Support a business information security program.
+Duties and Responsibilities
+* Assess security threats and respond to security incidents.
+* Support identity and access management controls.
+* Assess and document third-party and vendor security risks.
+* Support security reporting, audit readiness, and compliance.
+Minimum Qualifications
+* Bachelor's degree in Cybersecurity or an equivalent combination of education and experience.
+* Foundational knowledge of cybersecurity and networking.
+* Familiarity with Microsoft Windows and Microsoft 365.
+It's a Plus if You Have:
+* Industry certifications such as CompTIA Security+ or GCIH.
+""",
+    }
+    profile = {
+        **PROFILE,
+        "experience": [
+            {
+                **PROFILE["experience"][0],
+                "facts": [
+                    {"text": "Investigated security incidents using Windows and TCP/IP logs."},
+                    {"text": "Operated identity and access management controls."},
+                    {"text": "Conducted third-party risk reviews for customer-facing vendors."},
+                    {"text": "Led SOC 2 and ISO 27001 audits and gathered audit evidence."},
+                ],
+            }
+        ],
+    }
+    fit, details = qualification_assessment(posting, profile, SETTINGS, now=NOW)
+    assert {"Incident response", "Access management", "Third-party risk"} <= set(
+        details["supported"]
+    )
+    assert "Microsoft 365" in details["unverified"]
+    assert "Security+" in details["preferred_certifications"]
+    assert not details["limits"]
+    assert (
+        fit
+        > qualification_assessment(posting, {**profile, "certifications": []}, SETTINGS, now=NOW)[0]
+    )
+    assert score_job(posting, profile, SETTINGS, now=NOW) >= 80
+
+
+def test_security_engineering_counts_hardening_and_vulnerability_work():
+    posting = {
+        "title": "Cybersecurity Engineer",
+        "posted_at": (NOW - timedelta(days=4)).isoformat(),
+        "description": """Essential Duties and Responsibilities
+* Monitor security systems, alerts, and logs and respond to cybersecurity incidents.
+* Review vulnerability assessments and coordinate vulnerability remediation.
+* Implement security hardening standards for infrastructure and cloud environments.
+* Configure tools such as SIEM, EDR, MFA and vulnerability management platforms.
+* Use automation to improve threat detection, incident response, and vulnerability management.
+* Participate in security audits, business continuity, and disaster recovery.
+Knowledge, Skills, and Abilities
+* Strong knowledge of networking, endpoint security, cloud security, and identity and access management.
+* Knowledge of frameworks such as NIST CSF, CIS Controls, and ISO 27001.
+Education and Work Experience
+* 3–5 years of experience in cybersecurity, systems administration, or related IT work.
+* Familiarity with AWS or Entra ID is preferred.
+""",
+    }
+    profile = {
+        **PROFILE,
+        "experience": [
+            {
+                **PROFILE["experience"][0],
+                "facts": [
+                    {
+                        "text": "Hardened AWS through infrastructure as code and enforced IAM key rotation."
+                    },
+                    {
+                        "text": "Investigated security alerts and identified potentially malicious activity."
+                    },
+                    {"text": "Performed vulnerability analysis and tracked remediation actions."},
+                    {
+                        "text": "Used TCP/IP and SIEM during incident response and supported ISO 27001 audits."
+                    },
+                ],
+            }
+        ],
+    }
+    _, details = qualification_assessment(posting, profile, SETTINGS, now=NOW)
+    assert {"Cloud security", "Security hardening", "Incident response"} <= set(
+        details["supported"]
+    )
+    assert "Endpoint security" in details["unverified"]
+    assert details["minimum_years"] == 3
+    without_hardening = {
+        **profile,
+        "experience": [
+            {
+                **profile["experience"][0],
+                "facts": profile["experience"][0]["facts"][1:],
+            }
+        ],
+    }
+    _, without_work = qualification_assessment(posting, without_hardening, SETTINGS, now=NOW)
+    assert "Cloud security" in without_work["unverified"]
+    assert score_job(posting, profile, SETTINGS, now=NOW) > score_job(
+        posting, without_hardening, SETTINGS, now=NOW
+    )
